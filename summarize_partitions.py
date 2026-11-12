@@ -158,36 +158,30 @@ def collect_partition(partition: Path) -> dict[str, int | float | None]:
     return row
 
 
-def add_costs(rows: list[dict[str, int | float | None]]) -> None:
-    """Compute distance from the best normalized PPA, using complete rows only."""
-    complete = []
+def add_costs(
+    rows: list[dict[str, int | float | None]],
+    baseline: list[float] | None = None,
+) -> None:
+    """Sum absolute PPA ratios against a fixed baseline, if supplied."""
     for row in rows:
         row["cost"] = None
-        if all(row[column] is not None for column in PPA_COLUMNS):
-            complete.append(row)
-    if not complete:
+    if baseline is None:
         return
 
-    bounds = {}
-    for column in PPA_COLUMNS:
-        values = [value for row in complete if (value := row[column]) is not None]
-        bounds[column] = (min(values), max(values))
+    if len(baseline) != len(PPA_COLUMNS):
+        raise ValueError("baseline must contain four values: routed wirelength, tns, wns, power")
+    if any(not math.isfinite(value) or value == 0 for value in baseline):
+        raise ValueError("baseline values must be finite and nonzero")
 
-    for row in complete:
+    for row in rows:
+        if any(row[column] is None for column in PPA_COLUMNS):
+            continue
         normalized = []
-        for column in PPA_COLUMNS:
+        for column, reference in zip(PPA_COLUMNS, baseline):
             value = row[column]
             assert value is not None  # Complete rows have all four measurements.
-            minimum, maximum = bounds[column]
-            if maximum == minimum:
-                component = 0.0
-            elif column in ("tns", "wns"):
-                # Higher (less negative) slack is better.
-                component = (maximum - value) / (maximum - minimum)
-            else:
-                component = (value - minimum) / (maximum - minimum)
-            normalized.append(component)
-        row["cost"] = math.hypot(*normalized)
+            normalized.append(abs(value) / abs(reference))
+        row["cost"] = sum(normalized)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -195,9 +189,10 @@ def main(argv: list[str] | None = None) -> int:
         description="Summarize final PPA for unpacked OpenROAD CC partition results.",
         epilog=(
             "Columns: idx (s0048 -> 48), after_routing_wirelength (um), tns (ns), "
-            "wns (ns), power (W), cost (L2 norm of min-max normalized PPA; lower is better). "
-            "Normalization uses complete rows only; constant metrics contribute zero. "
-            "Missing final metrics and their cost are blank, never zero. "
+            "wns (ns), power (W), cost (sum of abs(metric)/abs(baseline); lower is better). "
+            "The baseline stays fixed for all candidates; its own cost is 4. "
+            "Without --baseline, cost is blank. Missing final metrics and their cost "
+            "are blank, never zero. "
             "Extract output.tar archives before running this program."
         ),
     )
@@ -205,6 +200,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "-o", "--output", type=Path,
         help="Output CSV path (default: INPUT_DIR/partition_ppa.csv)",
+    )
+    parser.add_argument(
+        "--baseline", type=float, nargs=4,
+        metavar=("WIRELENGTH", "TNS", "WNS", "POWER"),
+        help="Fixed reference PPA values in um, ns, ns, W; all must be finite and nonzero",
     )
     args = parser.parse_args(argv)
     input_dir = args.input_dir.expanduser().resolve()
@@ -216,7 +216,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         partitions = discover_partitions(input_dir)
         rows = [collect_partition(partition) for partition in partitions]
-        add_costs(rows)
+        add_costs(rows, args.baseline)
         output.parent.mkdir(parents=True, exist_ok=True)
         with output.open("w", encoding="utf-8", newline="") as handle:
             writer = csv.DictWriter(handle, fieldnames=COLUMNS)
