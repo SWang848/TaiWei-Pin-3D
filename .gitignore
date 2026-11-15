@@ -37,6 +37,7 @@ innovus
 platforms/nangate45_asap7_3D
 # ignore scripts
 platforms/process_scripts
+script_cheatsheet
 
 # temp cases
 work.codex/
@@ -56,3 +57,4 @@ work.codex/
 
 # ignore CC results
 /cc_results/
+

@@ -1,0 +1,16 @@
+# baseline proxy calculation
+python3 calculate_partition_cost.py partition_experiments_placemol/nangate45_3D/bp_be/solutions/s0000/macro_partition.txt partition_experiments_sa/nangate45_3D/bp_be/preparation/
+
+# plot merge with max-cost cap
+python plot_partitions.py cc_results/bp_be --metric merge --baseline 862 9192.161999999997 2501539.57 -165.54 -0.73 0.154 --max-cost 2900001 190 0.9 0.163 
+
+# download cc_results
+rsync -avh --progress --partial shang8@vulcan.alliancecan.ca:/scratch/shang8/taiwei/20261111T202821Z_vjn1q3px ./cc_results/
+
+# unzip 
+bash unzip_all.sh cc_results/ariane133_baseline/
+
+# summarize cc_results to generate csv file
+python summarize_partitions.py cc_results/ariane133_baseline/ 
+
+

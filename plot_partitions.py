@@ -47,10 +47,14 @@ class Solution:
 
 
 @dataclass(frozen=True)
-class BalancedMinCut:
+class Baseline:
     cut_size: float
     area_imbalance: float
     value: float
+
+
+# Preserve the original baseline type name for existing callers.
+BalancedMinCut = Baseline
 
 
 def finite_number(value: object, label: str) -> float:
@@ -151,18 +155,41 @@ def plottable_solutions(solutions: list[Solution]) -> list[Solution]:
     return [solution for solution in solutions if solution.value is not None]
 
 
-def parse_balanced_min_cut(values: list[float] | tuple[float, float, float] | None) -> BalancedMinCut | None:
+def parse_baseline(
+    values: list[float] | tuple[float, float, float] | None, label: str,
+) -> Baseline | None:
     """Read an external baseline as [cut_size, area_imbalance, metric_value]."""
     if values is None:
         return None
     if not isinstance(values, (list, tuple)) or len(values) != 3:
-        raise ValueError("balanced min-cut: expected [cut_size, area_imbalance, metric_value]")
-    cut_size = finite_number(values[0], "balanced min-cut cut size")
-    area_imbalance = finite_number(values[1], "balanced min-cut area imbalance")
-    value = finite_number(values[2], "balanced min-cut metric value")
+        raise ValueError(f"{label}: expected [cut_size, area_imbalance, metric_value]")
+    cut_size = finite_number(values[0], f"{label} cut size")
+    area_imbalance = finite_number(values[1], f"{label} area imbalance")
+    value = finite_number(values[2], f"{label} metric value")
     if cut_size < 0 or area_imbalance < 0:
-        raise ValueError("balanced min-cut: cut size and area imbalance must be nonnegative")
-    return BalancedMinCut(cut_size, area_imbalance, value)
+        raise ValueError(f"{label}: cut size and area imbalance must be nonnegative")
+    return Baseline(cut_size, area_imbalance, value)
+
+
+def parse_balanced_min_cut(values: list[float] | tuple[float, float, float] | None) -> Baseline | None:
+    return parse_baseline(values, "balanced min-cut")
+
+
+def parse_balanced_max_cut(values: list[float] | tuple[float, float, float] | None) -> Baseline | None:
+    return parse_baseline(values, "balanced max-cut")
+
+
+def parse_gnn_cut(values: list[float] | tuple[float, float, float] | None) -> Baseline | None:
+    return parse_baseline(values, "GNN-cut")
+
+
+def merge_baseline_inputs(values: list[float]) -> dict[str, list[float]]:
+    """Map shared geometry and rWL/TNS/WNS/Power values to individual panels."""
+    cut_size, area_imbalance, rwl, tns, wns, power = values
+    return {
+        metric: [cut_size, area_imbalance, value]
+        for metric, value in (("wns", wns), ("tns", tns), ("rwl", rwl), ("power", power))
+    }
 
 
 def make_plot(
@@ -170,6 +197,8 @@ def make_plot(
     ax=None, show_colorbar: bool = True, show_axis_titles: bool = True,
     max_cost: float | None = None,
     balanced_min_cut: list[float] | tuple[float, float, float] | None = None,
+    balanced_max_cut: list[float] | tuple[float, float, float] | None = None,
+    gnn_cut: list[float] | tuple[float, float, float] | None = None,
     pareto: bool = False,
 ):
     # Agg works on compute nodes and over SSH without a graphical display.
@@ -187,10 +216,17 @@ def make_plot(
     measured = plottable_solutions(solutions)
     front = pareto_front(solutions) if pareto else []
     front_indices = {solution.idx for solution in front}
-    balanced = parse_balanced_min_cut(balanced_min_cut)
+    baselines = [
+        (point, marker, label, size, legend_size)
+        for point, marker, label, size, legend_size in (
+            (parse_balanced_min_cut(balanced_min_cut), "*", "Balanced Min-Cut", 380, 15),
+            (parse_balanced_max_cut(balanced_max_cut), "D", "Balanced Max-Cut", 180, 11),
+            (parse_gnn_cut(gnn_cut), "s", "GNN-cut", 180, 11),
+        )
+        if point is not None
+    ]
     values = [solution.value for solution in measured]
-    if balanced is not None:
-        values.append(balanced.value)
+    values.extend(point.value for point, *_ in baselines)
     if not values:
         raise ValueError(f"no finite {spec.label} values matched the solution indices")
     ranked = top_solutions(measured, top_n)
@@ -261,16 +297,16 @@ def make_plot(
             colorbar.update_ticks()
 
         legend_handles = []
-        if balanced is not None:
+        for index, (point, marker, label, size, legend_size) in enumerate(baselines):
             ax.scatter(
-                [balanced.cut_size], [balanced.area_imbalance],
-                c=color_values[-1:], cmap=cmap, norm=norm, marker="*",
-                s=380, edgecolors="black", linewidths=1.2, alpha=0.95, zorder=5,
+                [point.cut_size], [point.area_imbalance],
+                c=[color_values[len(measured) + index]], cmap=cmap, norm=norm, marker=marker,
+                s=size, edgecolors="black", linewidths=1.2, alpha=0.95, zorder=5,
             )
             legend_handles.append(Line2D(
-                [], [], linestyle="none", marker="*", markersize=15,
+                [], [], linestyle="none", marker=marker, markersize=legend_size,
                 markerfacecolor="0.7", markeredgecolor="black",
-                label="Balanced Min-Cut",
+                label=label,
             ))
         if front:
             legend_handles.append(Line2D(
@@ -330,6 +366,8 @@ def make_plot(
 def make_merged_plot(
     solutions_by_metric: dict[str, list[Solution]], top_n: int = 5, *,
     balanced_min_cut_by_metric: dict[str, list[float]] | None = None,
+    balanced_max_cut_by_metric: dict[str, list[float]] | None = None,
+    gnn_cut_by_metric: dict[str, list[float]] | None = None,
     max_cost_by_metric: dict[str, float | None] | None = None,
     pareto: bool = False,
 ):
@@ -353,6 +391,8 @@ def make_merged_plot(
                     solutions_by_metric[metric], top_n, metric, ax=ax,
                     show_colorbar=False, show_axis_titles=False,
                     balanced_min_cut=(balanced_min_cut_by_metric or {}).get(metric),
+                    balanced_max_cut=(balanced_max_cut_by_metric or {}).get(metric),
+                    gnn_cut=(gnn_cut_by_metric or {}).get(metric),
                     max_cost=(max_cost_by_metric or {}).get(metric),
                     pareto=pareto,
                 )
@@ -379,7 +419,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--top-n", type=int, default=5, help="Number of ranks to label (default: 5)")
     parser.add_argument("--pareto", action="store_true",
                         help="Mark the proxy Pareto front with triangles and a dotted line, "
-                             "minimizing cut size and area imbalance; excludes the supplied baseline.")
+                             "minimizing cut size and area imbalance; excludes supplied baselines.")
     parser.add_argument(
         "--max-cost", type=float, nargs="+", metavar="LIMIT",
         help="Cap the color scale; values above the limit stay visible in saturated red. "
@@ -399,6 +439,20 @@ def main(argv: list[str] | None = None) -> int:
         metavar=("CUT_SIZE", "AREA_IMBALANCE", "VALUE"),
         help="External baseline star as three numbers; omit to hide it. "
              "For merge, repeat four times in WNS, TNS, rWL, Power order.",
+    )
+    parser.add_argument(
+        "--balanced-max-cut", type=float, nargs="+", action="append", metavar="VALUE",
+        help="External Balanced Max-Cut diamond; can be combined with the min-cut baseline. "
+             "Single plot: CUT_SIZE AREA_IMBALANCE VALUE. "
+             "Merge: CUT_SIZE AREA_IMBALANCE RWL TNS WNS POWER, "
+             "or repeat four triples in WNS, TNS, rWL, Power order.",
+    )
+    parser.add_argument(
+        "--gnn-cut", type=float, nargs="+", action="append", metavar="VALUE",
+        help="External GNN-cut square; can be combined with the min-cut and max-cut baselines. "
+             "Single plot: CUT_SIZE AREA_IMBALANCE VALUE. "
+             "Merge: CUT_SIZE AREA_IMBALANCE RWL TNS WNS POWER, "
+             "or repeat four triples in WNS, TNS, rWL, Power order.",
     )
     args = parser.parse_args(argv)
     input_dir = args.input_dir.expanduser().resolve()
@@ -435,14 +489,32 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(f"--balanced-min-cut must be supplied {requirement}")
     balanced_inputs = dict(zip(metrics, args.balanced_min_cut or []))
     if args.baseline is not None:
-        cut_size, area_imbalance, rwl, tns, wns, power = args.baseline
-        balanced_inputs = {
-            metric: [cut_size, area_imbalance, value]
-            for metric, value in (("wns", wns), ("tns", tns), ("rwl", rwl), ("power", power))
-        }
+        balanced_inputs = merge_baseline_inputs(args.baseline)
+    external_inputs = {}
+    for option, inputs in (("--balanced-max-cut", args.balanced_max_cut), ("--gnn-cut", args.gnn_cut)):
+        external_inputs[option] = {}
+        if inputs:
+            if args.metric == "merge" and len(inputs) == 1 and len(inputs[0]) == 6:
+                external_inputs[option] = merge_baseline_inputs(inputs[0])
+            else:
+                if len(inputs) != len(metrics) or any(len(values) != 3 for values in inputs):
+                    requirement = (
+                        "six values (CUT_SIZE AREA_IMBALANCE RWL TNS WNS POWER) or four triples in WNS, TNS, rWL, Power order"
+                        if args.metric == "merge" else "one triple (CUT_SIZE AREA_IMBALANCE VALUE)"
+                    )
+                    parser.error(f"{option} requires {requirement}")
+                external_inputs[option] = dict(zip(metrics, inputs))
+    max_cut_inputs = external_inputs["--balanced-max-cut"]
+    gnn_cut_inputs = external_inputs["--gnn-cut"]
     try:
         balanced_points = {
             metric: parse_balanced_min_cut(values) for metric, values in balanced_inputs.items()
+        }
+        max_cut_points = {
+            metric: parse_balanced_max_cut(values) for metric, values in max_cut_inputs.items()
+        }
+        gnn_cut_points = {
+            metric: parse_gnn_cut(values) for metric, values in gnn_cut_inputs.items()
         }
         solutions_by_metric = {
             metric: load_solutions(candidates_path, csv_path, metric) for metric in metrics
@@ -450,12 +522,16 @@ def main(argv: list[str] | None = None) -> int:
         if args.metric == "merge":
             fig = make_merged_plot(solutions_by_metric, args.top_n,
                                    balanced_min_cut_by_metric=balanced_inputs,
+                                   balanced_max_cut_by_metric=max_cut_inputs,
+                                   gnn_cut_by_metric=gnn_cut_inputs,
                                    max_cost_by_metric=max_cost_by_metric,
                                    pareto=args.pareto)
         else:
             fig = make_plot(solutions_by_metric[args.metric], args.top_n, args.metric,
                             max_cost=max_cost_by_metric[args.metric],
                             balanced_min_cut=balanced_inputs.get(args.metric),
+                            balanced_max_cut=max_cut_inputs.get(args.metric),
+                            gnn_cut=gnn_cut_inputs.get(args.metric),
                             pareto=args.pareto)
         try:
             output.parent.mkdir(parents=True, exist_ok=True)
@@ -486,15 +562,17 @@ def main(argv: list[str] | None = None) -> int:
             omissions += f", {saturated} above {limit_name} {abs(max_cost):g} shown in red"
         prefix = spec.label if args.metric == "merge" else f"Saved {output.resolve()}"
         print(f"{prefix} ({len(measured) + gray_front} plotted, {omissions})")
-        balanced = balanced_points.get(metric)
-        if balanced is not None:
-            visibility = ""
-            if max_cost is not None and not within_max_cost(balanced.value, metric, max_cost):
-                visibility = f" (shown in red: {limit_name} above {abs(max_cost):g})"
-            unit = f" {spec.unit}" if spec.unit else ""
-            print(f"Balanced Min-Cut: cut_size={balanced.cut_size:g}, "
-                  f"area_imbalance={balanced.area_imbalance:.2f}, "
-                  f"{spec.label}={balanced.value:g}{unit}{visibility}")
+        for label, points in (("Balanced Min-Cut", balanced_points), ("Balanced Max-Cut", max_cut_points),
+                              ("GNN-cut", gnn_cut_points)):
+            point = points.get(metric)
+            if point is not None:
+                visibility = ""
+                if max_cost is not None and not within_max_cost(point.value, metric, max_cost):
+                    visibility = f" (shown in red: {limit_name} above {abs(max_cost):g})"
+                unit = f" {spec.unit}" if spec.unit else ""
+                print(f"{label}: cut_size={point.cut_size:g}, "
+                      f"area_imbalance={point.area_imbalance:.2f}, "
+                      f"{spec.label}={point.value:g}{unit}{visibility}")
         for rank, solution in enumerate(top_solutions(measured, args.top_n), 1):
             unit = f" {spec.unit}" if spec.unit else ""
             print(f"Rank {rank}: idx={solution.idx}, {spec.label}={solution.value:g}{unit}")

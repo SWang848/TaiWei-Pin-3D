@@ -31,10 +31,13 @@ class SummarizePartitionsTests(unittest.TestCase):
         path.write_text(text, encoding="utf-8")
         return path
 
-    def evaluate(self, input_dir=None):
+    def evaluate(self, input_dir=None, baseline=None):
         output = self.root / "out" / "ppa.csv"
+        args = [str(input_dir or self.run), "-o", str(output)]
+        if baseline is not None:
+            args.extend(["--baseline", *map(str, baseline)])
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as errors:
-            result = summary.main([str(input_dir or self.run), "-o", str(output)])
+            result = summary.main(args)
         self.assertEqual(result, 0)
         with output.open(newline="") as handle:
             reader = csv.DictReader(handle)
@@ -62,7 +65,7 @@ class SummarizePartitionsTests(unittest.TestCase):
         self.assertEqual([row["idx"] for row in rows], ["2", "10"])
         self.assertEqual(rows[0], {
             "idx": "2", "after_routing_wirelength": "123456.78",
-            "tns": "-12.5", "wns": "-0.25", "power": "0.156", "cost": "0.0",
+            "tns": "-12.5", "wns": "-0.25", "power": "0.156", "cost": "",
         })
 
     def test_summary_alone_is_sufficient_and_preserves_zero(self):
@@ -84,7 +87,7 @@ class SummarizePartitionsTests(unittest.TestCase):
         rows, errors = self.evaluate(self.results / "s0048")
         self.assertEqual(rows[0], {
             "idx": "48", "after_routing_wirelength": "4.0",
-            "tns": "-6.5", "wns": "-0.55", "power": "0.156", "cost": "0.0",
+            "tns": "-6.5", "wns": "-0.55", "power": "0.156", "cost": "",
         })
         self.assertEqual(errors, "")
 
@@ -144,17 +147,32 @@ class SummarizePartitionsTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, 2)
         self.assertFalse((self.run / "partition_ppa.csv").exists())
 
-    def test_cost_normalizes_slack_toward_higher_values_and_uses_l2(self):
+    def test_without_baseline_all_costs_are_blank(self):
         measurements = [
-            (100, 0, 0, 0.1),      # Best in every metric: normalized vector is all 0.
-            (200, -10, -2, 0.2),   # Worst in every metric: normalized vector is all 1.
-            (150, -5, -1, 0.15),   # Midpoint in every metric: L2 norm is 1.
+            (100, 0, 0, 0.1),
+            (200, -10, -2, 0.2),
+            (150, -5, -1, 0.15),
         ]
         for index, (wire, tns, wns, power) in enumerate(measurements):
             self.write(f"s{index:04d}", "logs/final_summary.txt",
                        f"Wire Length {wire}\nTNS {tns}\nWNS {wns}\nTotal Power {power}\n")
         rows, errors = self.evaluate()
-        for row, expected in zip(rows, (0, 2, 1)):
+        self.assertEqual([row["cost"] for row in rows], ["", "", ""])
+        self.assertEqual(errors, "")
+
+    def test_cost_sums_absolute_ratios_to_baseline(self):
+        measurements = [
+            (100, -10, -2, 0.1),  # Baseline: four unit ratios.
+            (200, -20, -4, 0.2),  # Twice each reference magnitude.
+            (50, -5, -1, 0.05),   # Half each reference magnitude.
+            (100, 0, 0, 0.1),     # Zero candidate slack contributes zero.
+            (100, 5, 1, 0.1),     # Positive slack also uses absolute magnitude.
+        ]
+        for index, (wire, tns, wns, power) in enumerate(measurements):
+            self.write(f"s{index:04d}", "logs/final_summary.txt",
+                       f"Wire Length {wire}\nTNS {tns}\nWNS {wns}\nTotal Power {power}\n")
+        rows, errors = self.evaluate(baseline=[100, -10, -2, 0.1])
+        for row, expected in zip(rows, (4, 8, 2, 2, 3)):
             self.assertAlmostEqual(float(row["cost"]), expected)
         self.assertEqual(errors, "")
 
@@ -162,35 +180,68 @@ class SummarizePartitionsTests(unittest.TestCase):
         measurements = [
             (100, -10, -2, 0.1),
             (200, 0, 0, 0.2),
-            (125, -2.5, -1, 0.125),  # Components: 0.25, 0.25, 0.5, 0.25.
+            (125, -2.5, -1, 0.125),  # Ratios: 1.25, 0.25, 0.5, 1.25.
         ]
         for index, (wire, tns, wns, power) in enumerate(measurements):
             self.write(f"s{index:04d}", "logs/final_summary.txt",
                        f"Wire Length {wire}\nTNS {tns}\nWNS {wns}\nTotal Power {power}\n")
-        rows, _ = self.evaluate()
-        self.assertAlmostEqual(float(rows[0]["cost"]), 2 ** 0.5)
-        self.assertAlmostEqual(float(rows[1]["cost"]), 2 ** 0.5)
-        self.assertAlmostEqual(float(rows[2]["cost"]), 0.4375 ** 0.5)
+        rows, _ = self.evaluate(baseline=[100, -10, -2, 0.1])
+        self.assertEqual([float(row["cost"]) for row in rows], [4, 4, 3.25])
 
-    def test_constant_metrics_contribute_zero_to_cost(self):
-        for index, wire in enumerate((100, 200)):
+        self.write("s0003", "logs/final_summary.txt",
+                   "Wire Length 10000\nTNS -1000000\nWNS -1000000\nTotal Power 100\n")
+        expanded, _ = self.evaluate(baseline=[100, -10, -2, 0.1])
+        self.assertEqual([row["cost"] for row in expanded[:3]], [row["cost"] for row in rows])
+
+    def test_constant_metrics_still_use_reference_ratios(self):
+        for index in range(2):
             self.write(f"s{index:04d}", "logs/final_summary.txt",
-                       f"Wire Length {wire}\nTNS 0\nWNS 0\nTotal Power 0.1\n")
-        rows, errors = self.evaluate()
-        self.assertEqual([float(row["cost"]) for row in rows], [0, 1])
+                       "Wire Length 100\nTNS -10\nWNS -2\nTotal Power 0.1\n")
+        rows, errors = self.evaluate(baseline=[100, -10, -2, 0.1])
+        self.assertEqual([float(row["cost"]) for row in rows], [4, 4])
         self.assertEqual(errors, "")
 
-    def test_incomplete_partition_has_no_cost_and_does_not_change_bounds(self):
+    def test_reference_signs_do_not_change_cost(self):
+        self.write("s0000", "logs/final_summary.txt",
+                   "Wire Length 125\nTNS -2.5\nWNS -1\nTotal Power 0.125\n")
+        for baseline in ([100, -10, -2, 0.1], [-100, 10, 2, -0.1]):
+            with self.subTest(baseline=baseline):
+                rows, errors = self.evaluate(baseline=baseline)
+                self.assertAlmostEqual(float(rows[0]["cost"]), 3.25)
+                self.assertEqual(errors, "")
+
+    def test_incomplete_partition_has_no_cost(self):
         self.write("s0000", "logs/final_summary.txt",
                    "Wire Length 100\nTNS 0\nWNS 0\nTotal Power 0.1\n")
         self.write("s0001", "logs/final_summary.txt",
                    "Wire Length 200\nTNS -10\nWNS -2\nTotal Power 0.2\n")
         self.write("s0002", "logs/final_summary.txt",
                    "Wire Length 10000\nTNS -1000000\nWNS -1000000\nTotal Power N/A\n")
-        rows, errors = self.evaluate()
-        self.assertEqual([row["cost"] for row in rows], ["0.0", "2.0", ""])
+        rows, errors = self.evaluate(baseline=[100, -10, -2, 0.1])
+        self.assertEqual([row["cost"] for row in rows], ["2.0", "6.0", ""])
         self.assertEqual(rows[2]["after_routing_wirelength"], "10000.0")
         self.assertIn("s0002: missing final metrics: power", errors)
+
+    def test_invalid_baselines_are_rejected_before_writing_csv(self):
+        self.write("s0000", "logs/final_summary.txt",
+                   "Wire Length 100\nTNS -10\nWNS -2\nTotal Power 0.1\n")
+        for index in range(4):
+            for value in (0, "nan", "inf", "-inf"):
+                baseline = [100, -10, -2, 0.1]
+                baseline[index] = value
+                with self.subTest(baseline=baseline):
+                    with redirect_stderr(io.StringIO()) as errors, self.assertRaises(SystemExit) as raised:
+                        summary.main([str(self.run), "--baseline", *map(str, baseline)])
+                    self.assertEqual(raised.exception.code, 2)
+                    self.assertFalse((self.run / "partition_ppa.csv").exists())
+
+    def test_baseline_requires_exactly_four_values(self):
+        for baseline in ([100, -10, -2], [100, -10, -2, 0.1, 5]):
+            with self.subTest(baseline=baseline):
+                with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as raised:
+                    summary.main([str(self.run), "--baseline", *map(str, baseline)])
+                self.assertEqual(raised.exception.code, 2)
+                self.assertFalse((self.run / "partition_ppa.csv").exists())
 
 
 if __name__ == "__main__":

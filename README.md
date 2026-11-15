@@ -523,6 +523,49 @@ Use `--rebuild-seed` after changing RTL or libraries when preparing from a confi
 it also refreshes the graph export. Keep using the same container/repository path
 to reuse the seed cache's design-config identity.
 
+To calculate the two raw costs of an existing partition text file, use
+[calculate_partition_cost.py](calculate_partition_cost.py) with the matching
+preparation directory:
+
+```bash
+python3 calculate_partition_cost.py \
+  partition_experiments_sa/nangate45_3D/bp_be/solutions/s0002/macro_partition.txt \
+  partition_experiments_sa/nangate45_3D/bp_be/preparation
+```
+
+The second input can also be the preparation's `results/` directory, an OpenDB
+`.odb` database, or an existing SA/Place-MoL graph TSV file. TSV means
+tab-separated values: the cached graph stores instance dimensions/areas and
+net connections, while the partition text supplies tier assignments. The program
+automatically uses `sa_graph.tsv` or `placemol_graph.tsv` when present. If neither
+exists, it reads `2_2_floorplan_io.odb` through OpenROAD (`OPENROAD_EXE` or `PATH`).
+Intermediate exports and tool logs use a temporary directory. For example, the
+Place-MoL preparation can be passed directly:
+
+```bash
+python3 calculate_partition_cost.py \
+  partition_experiments_placemol/nangate45_3D/bp_fe/solutions/s0000/macro_partition.txt \
+  partition_experiments_placemol/nangate45_3D/bp_fe/preparation
+```
+
+Output is one line containing only `cut_size area_imbalance`. The BP_FE example
+above prints:
+
+```text
+849 863.4360000000015
+```
+
+The calculation uses the same raw costs as the SA generator: crossing clique
+edges and `abs(bottom area - upper area)` in µm², including standard cells fixed
+on bottom. This definition also applies when reading a Place-MoL export; its
+algorithm's recorded cut weight uses a different objective. IO pins count
+toward the net-pin cutoff but do not become graph vertices. Partition rows use
+`MACRO_NAME TIER`, with `0 = upper`, `1 = bottom`;
+blank lines and `#`/`//` comments are accepted. Every macro must be assigned
+exactly once. Exact instance names and unambiguous flattened aliases are
+supported; missing, duplicate, unknown, or ambiguous macros produce an error.
+Use `--net-pin-limit N` if the SA run used a cutoff other than the default `10`.
+
 The [BP_BE example](designs/nangate45_3D/bp_be/macro_partition.txt) assigns four
 data memories to bottom and the other six memories to upper. With the matching
 2D seed files already present in the 3D results directory, generate the views
