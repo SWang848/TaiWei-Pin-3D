@@ -597,6 +597,66 @@ Keep `MACRO_PARTITION_FILE` set whenever regenerating these views: without it,
 the flow uses the original full-partition input and orientation behavior.
 Unset it to return to the TritonPart flow.
 
+### Partition PPA Plots with Multiple Baselines
+
+[plot_partitions.py](plot_partitions.py) accepts independent `--mincut`,
+`--maxcut`, and `--gnncut` baselines. Include any subset, or all three together.
+For `--metric merge`, each option takes six values in this order:
+`CUT_SIZE AREA_IMBALANCE RWL TNS WNS POWER` (rWL in µm, timing in ns, power in W).
+For a single metric, each takes `CUT_SIZE AREA_IMBALANCE VALUE`.
+
+The following template uses the existing baseline as min-cut; replace the
+uppercase max-cut and GNN-cut placeholders with their measured values:
+
+```bash
+python plot_partitions.py cc_results/bp_be --metric merge \
+  --mincut 862 9192.161999999997 2501539.57 -165.54 -0.73 0.154 \
+  --maxcut MAXCUT_CUT_SIZE MAXCUT_AREA_IMBALANCE MAXCUT_RWL MAXCUT_TNS MAXCUT_WNS MAXCUT_POWER \
+  --gnncut GNNCUT_CUT_SIZE GNNCUT_AREA_IMBALANCE GNNCUT_RWL GNNCUT_TNS GNNCUT_WNS GNNCUT_POWER \
+  --max-cost 2900001 190 0.9 0.163
+```
+
+Min-cut uses a star, max-cut a diamond, and GNN-cut a square, with separate
+legend entries. All baselines share the candidates' color scale in each panel.
+`--max-cost` retains its existing rWL, TNS, WNS, Power order.
+The legacy `--baseline` remains available for the min-cut baseline, and
+`--balanced-min-cut`, `--balanced-max-cut`, and `--gnn-cut` remain supported.
+
+### PPA Cost versus Evaluation Count
+
+[plot_ppa_evaluations.py](plot_ppa_evaluations.py) compares Random, DOPP,
+Exhaustive, Min-cut, Max-cut, and GNN-cut. Install its only extra dependency with
+`python3 -m pip install matplotlib`.
+
+Each method option takes `EVALUATIONS COST` and produces one point. Each
+`--random` takes `MIN MAX MEDIAN EVALUATIONS`; repeat it for multiple summaries.
+Random markers show the median, with vertical error bars spanning the supplied
+minimum and maximum. The x-axis always starts at 1.
+
+```bash
+python3 plot_ppa_evaluations.py \
+  --dopp 44 1.805 \
+  --exhaustive 256 1.793 \
+  --min-cut 1 1.990 \
+  --max-cut 1 1.960 \
+  --gnn-cut 1 1.925 \
+  --random 1.878 2.012 1.907 12 \
+  --random 1.804 1.923 1.847 25 \
+  --random 1.820 1.843 1.831 50 \
+  --random 1.799 1.826 1.815 75 \
+  --random 1.787 1.822 1.807 100 \
+  --random 1.787 1.823 1.819 125 \
+  --random 1.786 1.812 1.805 150 \
+  --output ppa_evaluations.png
+```
+
+These are illustrative values. Include any subset of methods; evaluation counts
+must be integers of at least 1, and each Random summary must satisfy
+`MIN <= MEDIAN <= MAX`. Output defaults to `ppa_evaluations.png` at 300 dpi.
+Use `--output plot.pdf` or `--output plot.svg` for vector output, `--dpi N` for a
+different PNG resolution, and `--title TEXT` for a title. Plotting works without
+a graphical display.
+
 ### [Stage-by-Stage](#Stage-by-Stage)
 
 > The rows below summarize the current public stage graph used by the maintained OpenROAD and Cadence launchers.

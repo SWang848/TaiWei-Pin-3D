@@ -9,6 +9,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 REPO = Path(__file__).resolve().parents[2]
@@ -137,6 +138,34 @@ class PlotPartitionsTests(unittest.TestCase):
                     plotter.main([str(self.root), *arguments])
                 self.assertEqual(exit_status.exception.code, 2)
                 self.assertIn(message, error.getvalue())
+
+    def test_cli_rejects_invalid_named_baselines_before_rendering(self):
+        self.write_candidate(0, 100, 1000)
+        self.write_csv([(0, -0.5, 4)])
+        for option in ("--mincut", "--maxcut", "--gnncut"):
+            cases = (
+                ([option, "1", "2"], "requires one triple"),
+                ([option, "1", "2", "nan"], "expected a finite number"),
+                ([option, "-1", "2", "3"], "must be nonnegative"),
+                (["--metric", "merge", option, "1", "2", "3"], "requires six values"),
+                (["--metric", "merge", option, "1", "2", "3", "nan", "5", "6"],
+                 "expected a finite number"),
+                ([option, "1", "2", "3", option, "4", "5", "6"], "requires one triple"),
+            )
+            for arguments, message in cases:
+                with self.subTest(arguments=arguments), redirect_stderr(io.StringIO()) as error:
+                    with self.assertRaises(SystemExit) as exit_status:
+                        plotter.main([str(self.root), *arguments])
+                    self.assertEqual(exit_status.exception.code, 2)
+                    self.assertIn(message, error.getvalue())
+        for legacy in ("--baseline", "--balanced-min-cut"):
+            values = ["1", "2", "3", "4", "5", "6"] if legacy == "--baseline" else ["1", "2", "3"]
+            with self.subTest(legacy=legacy), redirect_stderr(io.StringIO()) as error:
+                with self.assertRaises(SystemExit) as exit_status:
+                    plotter.main([str(self.root), "--metric", "merge", "--mincut",
+                                  "1", "2", "3", "4", "5", "6", legacy, *values])
+                self.assertEqual(exit_status.exception.code, 2)
+                self.assertIn("not allowed with argument", error.getvalue())
 
     def test_missing_csv_or_wns_keeps_geometry_but_cannot_rank(self):
         for idx in range(4):
@@ -618,6 +647,57 @@ class PlotRenderingTests(unittest.TestCase):
                     self.assertEqual(result, 0)
                     self.assertEqual([path.name for path in root.glob("*.png")], ["partition_merge.png"])
                     self.assertTrue((root / "partition_merge.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
+
+    def test_named_baselines_cli_plots_each_method_with_its_own_values(self):
+        from matplotlib.figure import Figure
+        from matplotlib.markers import MarkerStyle
+
+        baseline_data = (
+            ("--mincut", "Balanced Min-Cut", "*", [400, 50, 1000000, -0.5, -0.25, 0.05]),
+            ("--maxcut", "Balanced Max-Cut", "D", [600, 60, 4000000, -200, -2, 0.3]),
+            ("--gnncut", "GNN-cut", "s", [500, 70, 1500000, -1.5, -0.75, 0.15]),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "candidates.json").write_text(json.dumps({"pareto_archive": {"solutions": {
+                "candidate": {"cost": [100, 300]},
+            }}}))
+            (root / "partition_ppa.csv").write_text(
+                "idx,wns,tns,after_routing_wirelength,power\n0,-0.5,-1,2000000,0.1\n"
+            )
+            for metric in ("merge", "wns"):
+                groups = [(baseline,) for baseline in baseline_data] + [baseline_data]
+                for group in groups:
+                    arguments = [str(root), "--metric", metric, "--top-n", "0", "--max-cost"]
+                    arguments.extend(["2000000", "1", "0.5", "0.1"] if metric == "merge" else ["0.5"])
+                    for option, label, marker, values in group:
+                        arguments.extend([option, *map(str, values if metric == "merge" else [*values[:2], values[4]])])
+                    with self.subTest(metric=metric, methods=[item[0] for item in group]), \
+                            patch.object(Figure, "savefig", autospec=True) as save, \
+                            redirect_stdout(io.StringIO()) as output:
+                        self.assertEqual(plotter.main(arguments), 0)
+                        save.assert_called_once()
+                        fig = save.call_args.args[0]
+                        metrics = plotter.MERGE_METRICS if metric == "merge" else (metric,)
+                        for ax, panel_metric in zip(fig.axes, metrics):
+                            labels = [text.get_text() for text in ax.get_legend().get_texts()]
+                            self.assertEqual(labels, [baseline[1] for baseline in group])
+                            value_index = {"wns": 4, "tns": 3, "rwl": 2, "power": 5}[panel_metric]
+                            for collection, (_, label, marker, values) in zip(ax.collections[1:], group):
+                                self.assertEqual(collection.get_offsets().tolist(), [values[:2]])
+                                value = abs(values[value_index]) if panel_metric in ("wns", "tns") else values[value_index]
+                                self.assertEqual(collection.get_array().tolist(), [value])
+                                self.assertIs(collection.norm, ax.collections[0].norm)
+                                expected = MarkerStyle(marker)
+                                expected_path = expected.get_path().transformed(expected.get_transform())
+                                self.assertEqual(collection.get_paths()[0].vertices.tolist(), expected_path.vertices.tolist())
+                                if label == "Balanced Max-Cut":
+                                    self.assertEqual(collection.get_facecolors()[0].tolist(), [1, 0, 0, 0.95])
+                        for _, label, _, values in group:
+                            self.assertEqual(output.getvalue().count(f"{label}:"), len(metrics))
+                            for panel_metric in metrics:
+                                value = values[{"wns": 4, "tns": 3, "rwl": 2, "power": 5}[panel_metric]]
+                                self.assertIn(f"{plotter.METRICS[panel_metric].label}={value:g}", output.getvalue())
 
 
 if __name__ == "__main__":

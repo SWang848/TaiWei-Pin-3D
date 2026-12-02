@@ -429,10 +429,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     baseline_options = parser.add_mutually_exclusive_group()
     baseline_options.add_argument(
+        "--mincut", "--min-cut", type=float, nargs="+", action="append", metavar="VALUE",
+        help="External Balanced Min-Cut star; can be combined with --maxcut and --gnncut. "
+             "Single plot: CUT_SIZE AREA_IMBALANCE VALUE. "
+             "Merge: CUT_SIZE AREA_IMBALANCE RWL TNS WNS POWER, "
+             "or repeat four triples in WNS, TNS, rWL, Power order.",
+    )
+    baseline_options.add_argument(
         "--baseline", type=float, nargs=6,
         metavar=("CUT_SIZE", "AREA_IMBALANCE", "RWL", "TNS", "WNS", "POWER"),
-        help="External baseline star for merge mode: shared cut size and area imbalance, "
-             "then routed wirelength (um), TNS (ns), WNS (ns), and power (W).",
+        help="Legacy merge-mode min-cut baseline; same six values as --mincut.",
     )
     baseline_options.add_argument(
         "--balanced-min-cut", type=float, nargs=3, action="append",
@@ -441,14 +447,16 @@ def main(argv: list[str] | None = None) -> int:
              "For merge, repeat four times in WNS, TNS, rWL, Power order.",
     )
     parser.add_argument(
-        "--balanced-max-cut", type=float, nargs="+", action="append", metavar="VALUE",
+        "--maxcut", "--max-cut", "--balanced-max-cut", dest="balanced_max_cut",
+        type=float, nargs="+", action="append", metavar="VALUE",
         help="External Balanced Max-Cut diamond; can be combined with the min-cut baseline. "
              "Single plot: CUT_SIZE AREA_IMBALANCE VALUE. "
              "Merge: CUT_SIZE AREA_IMBALANCE RWL TNS WNS POWER, "
              "or repeat four triples in WNS, TNS, rWL, Power order.",
     )
     parser.add_argument(
-        "--gnn-cut", type=float, nargs="+", action="append", metavar="VALUE",
+        "--gnncut", "--gnn-cut", dest="gnn_cut",
+        type=float, nargs="+", action="append", metavar="VALUE",
         help="External GNN-cut square; can be combined with the min-cut and max-cut baselines. "
              "Single plot: CUT_SIZE AREA_IMBALANCE VALUE. "
              "Merge: CUT_SIZE AREA_IMBALANCE RWL TNS WNS POWER, "
@@ -487,11 +495,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.balanced_min_cut and len(args.balanced_min_cut) != len(metrics):
         requirement = "four times in WNS, TNS, rWL, Power order" if args.metric == "merge" else "once"
         parser.error(f"--balanced-min-cut must be supplied {requirement}")
-    balanced_inputs = dict(zip(metrics, args.balanced_min_cut or []))
-    if args.baseline is not None:
-        balanced_inputs = merge_baseline_inputs(args.baseline)
     external_inputs = {}
-    for option, inputs in (("--balanced-max-cut", args.balanced_max_cut), ("--gnn-cut", args.gnn_cut)):
+    for option, inputs in (("--mincut", args.mincut), ("--maxcut", args.balanced_max_cut),
+                           ("--gnncut", args.gnn_cut)):
         external_inputs[option] = {}
         if inputs:
             if args.metric == "merge" and len(inputs) == 1 and len(inputs[0]) == 6:
@@ -504,8 +510,13 @@ def main(argv: list[str] | None = None) -> int:
                     )
                     parser.error(f"{option} requires {requirement}")
                 external_inputs[option] = dict(zip(metrics, inputs))
-    max_cut_inputs = external_inputs["--balanced-max-cut"]
-    gnn_cut_inputs = external_inputs["--gnn-cut"]
+    balanced_inputs = external_inputs["--mincut"]
+    if args.balanced_min_cut:
+        balanced_inputs = dict(zip(metrics, args.balanced_min_cut))
+    if args.baseline is not None:
+        balanced_inputs = merge_baseline_inputs(args.baseline)
+    max_cut_inputs = external_inputs["--maxcut"]
+    gnn_cut_inputs = external_inputs["--gnncut"]
     try:
         balanced_points = {
             metric: parse_balanced_min_cut(values) for metric, values in balanced_inputs.items()
