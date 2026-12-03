@@ -1,22 +1,6 @@
-#!/usr/bin/env python3
-"""Generate per-solution macro partition inputs from a Pareto candidate JSON.
+"""Shared 2D seed preparation and partition artifact handling."""
 
-Example, from the repository root:
-    python3 generate_macro_partitions.py \
-        partition_experiments/nangate45_3D/bp_be/candidates.json
-
-Outputs go beside the input JSON. For a registered case, prepare a private 2D
-seed and read actual macro names from OpenROAD before converting candidates.
-No previous run, name map, reference partition or TritonPart result is needed.
-Candidate solution[0] is bottom and solution[1] is upper. Exported Taiwei3D
-labels are 1 for bottom and 0 for upper. No 3D candidate jobs are launched.
-The 2D seed is retained under preparation/results beside the solutions so the
-output is ready for CC evaluation. Use --discard-preparation for partition-only
-export when the retained seed is not needed.
-"""
-
-import argparse
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 import csv
 import fcntl
 import hashlib
@@ -31,11 +15,7 @@ import subprocess
 import tempfile
 
 
-REPO_ROOT = Path(__file__).resolve().parent
-PREPARATION_CONTENTS = {
-    ".prepare.lock", "macro_names.tsv", "seed_info.json", "prepare.log",
-    "results", "logs", "objects", "reports",
-}
+REPO_ROOT = Path(__file__).resolve().parents[1]
 CC_SEED_FILES = ("1_synth.sdc", "2_2_floorplan_io.def", "2_2_floorplan_io.v")
 SEED_FILES = (*CC_SEED_FILES, "2_2_floorplan_io.odb")
 
@@ -73,53 +53,6 @@ def folded_name(name):
     return normalize_name(name).replace("/", "_").replace(".", "_")
 
 
-def read_name_map(path):
-    aliases = {}
-    masters = {}
-    with path.open(encoding="utf-8", newline="") as handle:
-        reader = csv.DictReader(handle, delimiter="\t")
-        if not {"external_name", "instance_name"}.issubset(reader.fieldnames or []):
-            raise ValueError(f"{path}: expected external_name and instance_name columns")
-        for row in reader:
-            external = row.get("external_name")
-            actual = row.get("instance_name")
-            if not external or not actual:
-                raise ValueError(f"{path}:{reader.line_num}: missing macro name")
-            actual = normalize_name(actual)
-            if not actual or re.search(r"\s", actual):
-                raise ValueError(f"{path}:{reader.line_num}: invalid instance name")
-            if external in aliases:
-                raise ValueError(f"{path}:{reader.line_num}: duplicate alias {external!r}")
-            aliases[external] = actual
-            master = row.get("master_name") or ""
-            if actual in masters and masters[actual] != master:
-                raise ValueError(f"{path}: conflicting masters for {actual!r}")
-            masters[actual] = master
-    if not aliases:
-        raise ValueError(f"Macro name map is empty: {path}")
-    return aliases, masters
-
-
-def read_reference_partition(path):
-    masters = {}
-    for line_no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-        line = line.strip()
-        if not line or line.startswith(("#", "//")):
-            continue
-        fields = line.split()
-        if len(fields) != 2 or fields[1] not in ("0", "1"):
-            raise ValueError(f"{path}:{line_no}: invalid reference partition row")
-        name = normalize_name(fields[0])
-        if not name or re.search(r"\s", name):
-            raise ValueError(f"{path}:{line_no}: invalid reference instance name")
-        if name in masters:
-            raise ValueError(f"{path}:{line_no}: duplicate reference macro {name!r}")
-        masters[name] = ""
-    if not masters:
-        raise ValueError(f"Reference partition is empty: {path}")
-    return {}, masters
-
-
 def read_macro_inventory(path):
     """Read the complete macro catalog exported from a loaded OpenDB design."""
     masters = {}
@@ -138,23 +71,6 @@ def read_macro_inventory(path):
     if not masters:
         raise ValueError(f"No BLOCK macros found in the loaded 2D seed: {path}")
     return masters
-
-
-def resolve_design_config(candidates, design_config=None):
-    if design_config is not None:
-        config = Path(design_config).resolve()
-        if not config.is_file():
-            raise ValueError(f"2D design config not found: {config}")
-        return config
-    try:
-        relative = candidates.parent.relative_to(REPO_ROOT / "partition_experiments")
-    except ValueError:
-        return None
-    if len(relative.parts) >= 2:
-        config = REPO_ROOT / "designs" / relative.parts[0] / relative.parts[1] / "config2d.mk"
-        if config.is_file():
-            return config
-    return None
 
 
 def file_sha256(path):
@@ -234,30 +150,6 @@ def prepare_macro_inventory(config, preparation_dir, rebuild_seed=False):
         )
         write_if_changed(state_path, json.dumps(state, indent=2) + "\n")
         return masters
-
-
-def load_macro_names(candidates, name_map=None, reference_partition=None,
-                     design_config=None, preparation_dir=None, rebuild_seed=False):
-    if reference_partition is not None:
-        return read_reference_partition(Path(reference_partition))
-    if name_map is not None:
-        return read_name_map(Path(name_map))
-    config = resolve_design_config(candidates, design_config)
-    adjacent_map = candidates.parent / "macro_name_map.tsv"
-    if config is not None:
-        preparation_dir = Path(preparation_dir) if preparation_dir is not None else candidates.parent / "preparation"
-        masters = prepare_macro_inventory(config, preparation_dir, rebuild_seed)
-        # Old aliases can help disambiguate names, but their targets must still
-        # exist in the newly loaded seed. The seed defines the macro catalog.
-        aliases = read_name_map(adjacent_map)[0] if adjacent_map.is_file() else {}
-        aliases = {external: actual for external, actual in aliases.items() if actual in masters}
-        return aliases, masters
-    if adjacent_map.is_file():
-        return read_name_map(adjacent_map)
-    raise ValueError(
-        "Cannot locate the case's config2d.mk. Use --design-config for a new design, "
-        "or --name-map/--reference-partition for an offline conversion."
-    )
 
 
 def tsv_text(rows):
@@ -361,24 +253,6 @@ def prepare_files(candidates, aliases, masters):
     return files, len(records)
 
 
-def check_destination(output_dir, files):
-    expected_ids = {Path(name).parts[1] for name in files if name.startswith("solutions/")}
-    solutions_dir = output_dir / "solutions"
-    if solutions_dir.is_dir():
-        for entry in solutions_dir.iterdir():
-            if entry.is_dir() and re.fullmatch(r"s\d+", entry.name) and entry.name not in expected_ids:
-                raise ValueError(f"Stale solution folder {entry}; use a fresh --output-dir")
-    for relative, text in files.items():
-        if not relative.endswith("/solution.json"):
-            continue
-        path = output_dir / relative
-        if path.is_file():
-            old = read_json(path)
-            new = json.loads(text)
-            if not isinstance(old, dict) or any(old.get(key) != new[key] for key in ("source_index", "source_key")):
-                raise ValueError(f"Solution identity differs at {path}; use a fresh --output-dir")
-
-
 def write_if_changed(path, text):
     if path.is_file() and path.read_text(encoding="utf-8") == text:
         return
@@ -407,21 +281,6 @@ def preparation_lifecycle_lock(preparation_dir):
         yield
 
 
-def check_preparation_cleanup_path(preparation_dir, candidates, output_dir, config):
-    protected = (candidates, output_dir, REPO_ROOT, config)
-    if any(path == preparation_dir or preparation_dir in path.parents for path in protected):
-        raise ValueError("Preparation directory must not contain the input, output or repository/config files")
-    if preparation_dir.exists():
-        if not preparation_dir.is_dir():
-            raise ValueError(f"Preparation path is not a directory: {preparation_dir}")
-        unknown = {path.name for path in preparation_dir.iterdir()} - PREPARATION_CONTENTS
-        if unknown:
-            raise ValueError(
-                f"Preparation directory contains unrelated files: {sorted(unknown)}; "
-                "choose a dedicated --preparation-dir or use --keep-preparation"
-            )
-
-
 def export_cc_seed(preparation_dir, output_dir):
     """Publish the CC handoff even when the reusable cache is elsewhere."""
     destination = output_dir / "preparation" / "results"
@@ -439,78 +298,3 @@ def export_cc_seed(preparation_dir, output_dir):
         finally:
             if temporary.exists():
                 temporary.unlink()
-
-
-def generate(candidates, output_dir=None, name_map=None, reference_partition=None, *,
-             design_config=None, preparation_dir=None, rebuild_seed=False, keep_preparation=True):
-    candidates = Path(candidates).resolve()
-    output_dir = Path(output_dir).resolve() if output_dir is not None else candidates.parent
-    if (name_map is not None or reference_partition is not None) and (design_config is not None or rebuild_seed):
-        raise ValueError("Use either 2D preparation options or an explicit offline name reference, not both")
-    read_candidate_records(candidates)  # Reject malformed input before starting EDA tools.
-    preparation_dir = Path(preparation_dir).resolve() if preparation_dir is not None else output_dir / "preparation"
-    config = None
-    if name_map is None and reference_partition is None:
-        config = resolve_design_config(candidates, design_config)
-    if config is not None and not keep_preparation:
-        check_preparation_cleanup_path(preparation_dir, candidates, output_dir, config)
-    lock = preparation_lifecycle_lock(preparation_dir) if config is not None else nullcontext()
-    with lock:
-        if config is not None and not keep_preparation:
-            check_preparation_cleanup_path(preparation_dir, candidates, output_dir, config)
-        aliases, masters = load_macro_names(
-            candidates, name_map, reference_partition, design_config, preparation_dir, rebuild_seed,
-        )
-        files, count = prepare_files(candidates, aliases, masters)
-        # Validate the entire archive and all existing identities before writing.
-        check_destination(output_dir, files)
-        if config is not None and keep_preparation:
-            export_cc_seed(preparation_dir, output_dir)
-        for relative, text in files.items():
-            write_if_changed(output_dir / relative, text)
-        # Only a successful preparation and complete export reach cleanup.
-        # Offline conversions never delete a preparation directory they did not use.
-        if config is not None and not keep_preparation:
-            check_preparation_cleanup_path(preparation_dir, candidates, output_dir, config)
-            shutil.rmtree(preparation_dir)
-            print(f"[prepare] Removed completed preparation directory: {preparation_dir}", flush=True)
-    return count, output_dir
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("candidates", type=Path, help="Candidate JSON containing pareto_archive.solutions")
-    parser.add_argument("--output-dir", type=Path, help="Output directory (default: input JSON directory)")
-    parser.add_argument("--design-config", type=Path, help="2D design config; inferred from partition_experiments/<platform>/<case>/ by default")
-    parser.add_argument("--preparation-dir", type=Path, help="Private 2D preparation directory (default: <output-dir>/preparation)")
-    parser.add_argument("--rebuild-seed", action="store_true", help="Rebuild cached preparation after RTL or library changes")
-    preparation = parser.add_mutually_exclusive_group()
-    preparation.add_argument("--keep-preparation", action="store_true", help="Retain the 2D seed and logs for CC evaluation and reuse (default)")
-    preparation.add_argument("--discard-preparation", dest="keep_preparation", action="store_false", help="Remove the 2D cache after export when only partition files are needed")
-    parser.set_defaults(keep_preparation=True)
-    names = parser.add_mutually_exclusive_group()
-    names.add_argument("--name-map", type=Path, help="Verified TSV macro name map")
-    names.add_argument("--reference-partition", type=Path, help="Existing partition file containing every macro's exact name")
-    args = parser.parse_args()
-    try:
-        count, output_dir = generate(
-            args.candidates, args.output_dir, args.name_map, args.reference_partition,
-            design_config=args.design_config, preparation_dir=args.preparation_dir,
-            rebuild_seed=args.rebuild_seed, keep_preparation=args.keep_preparation,
-        )
-    except (OSError, ValueError, RuntimeError) as error:
-        parser.exit(2, f"error: {error}\n")
-    print(f"Generated {count} solution folders under {output_dir / 'solutions'}")
-    seed = output_dir / "preparation" / "results"
-    if all((seed / name).is_file() for name in CC_SEED_FILES):
-        print(f"2D seed inputs for CC evaluation: {seed}")
-    else:
-        print("Partition-only export: a matching 2D seed is still required for CC evaluation.")
-    print("Metadata fields: solution_id, source_index, source_key, cost")
-    print("Candidate groups: solution[0] -> bottom (label 1); solution[1] -> upper (label 0).")
-    print("Physical tier labels: 0 = upper; 1 = bottom. No 3D candidate jobs launched.")
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

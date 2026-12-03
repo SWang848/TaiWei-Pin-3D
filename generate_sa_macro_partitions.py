@@ -3,9 +3,9 @@
 
     python3 generate_sa_macro_partitions.py designs/nangate45_3D/bp_be/config2d.mk
 
-Builds a private 2D seed, reads its OpenDB instances and nets, and writes the same
-solutions/, manifest.tsv, macro_name_map.tsv and preparation/ handoff as
-generate_macro_partitions.py, plus candidates.json and hierarchy_tree.txt.
+Builds a private 2D seed, reads its OpenDB instances and nets, and writes
+solutions/, manifest.tsv, macro_name_map.tsv, preparation/, candidates.json,
+and hierarchy_tree.txt.
 Use --seed-results to import an existing matching 2D seed without synthesis.
 Reruns reuse preparation and replace generated partitions with the new settings.
 Matplotlib saves a cut/imbalance scatter plot as PNG and PDF after each run.
@@ -30,7 +30,7 @@ import shutil
 import subprocess
 import tempfile
 
-import generate_macro_partitions as exporter
+from partition_algorithms import artifacts as exporter
 
 
 # Internal array indices follow old_SA.py. Only the exporter converts these to

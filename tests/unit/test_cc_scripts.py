@@ -314,7 +314,7 @@ print(1001 + len(calls))
         (self.seed / "1_synth.sdc").unlink()
         result = self.submit()
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("generate_macro_partitions.py", result.stderr)
+        self.assertIn("generate_sa_macro_partitions.py", result.stderr)
         self.assertFalse((self.base / "sbatch.jsonl").exists())
         self.assertFalse((self.case_dir / "cc_runs").exists())
 

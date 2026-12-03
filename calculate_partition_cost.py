@@ -15,8 +15,8 @@ import csv
 from pathlib import Path
 import tempfile
 
-import generate_macro_partitions as exporter
 import generate_sa_macro_partitions as sa
+from partition_algorithms import artifacts as exporter
 from partition_algorithms.placemol.opendb_adapter import read_snapshot
 
 

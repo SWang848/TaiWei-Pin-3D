@@ -20,8 +20,8 @@ import shutil
 import subprocess
 import tempfile
 
-import generate_macro_partitions as exporter
 import generate_sa_macro_partitions as sa_flow
+from partition_algorithms import artifacts as exporter
 from partition_algorithms.placemol.opendb_adapter import make_problem_instance, read_snapshot
 
 

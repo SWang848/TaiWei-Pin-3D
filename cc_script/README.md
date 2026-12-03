@@ -8,7 +8,7 @@ the parallel 3D evaluation jobs.
 For `bp_be`, the existing input folder must contain:
 
 ```text
-partition_experiments/nangate45_3D/bp_be/
+partition_experiments_sa/nangate45_3D/bp_be/
   preparation/results/
     1_synth.sdc
     2_2_floorplan_io.def
@@ -21,17 +21,16 @@ partition_experiments/nangate45_3D/bp_be/
     ...
 ```
 
-The normal [generate_macro_partitions.py](../generate_macro_partitions.py) command
-now produces this complete input layout and retains the 2D seed by default:
+The [SA generator](../generate_sa_macro_partitions.py) prepares this layout
+from a 2D design config and retains the seed:
 
 ```bash
-python3 generate_macro_partitions.py partition_experiments/nangate45_3D/bp_be/candidates.json
+source env.sh
+python3 generate_sa_macro_partitions.py designs/nangate45_3D/bp_be/config2d.mk --no-plot
 ```
 
-Run that preparation separately before submitting this workflow. Its matching
-seed and solution files are then ready for the CC runner; no extra keep flag is
-needed. Offline name-map/reference conversions still need a matching seed supplied
-separately. The CC scripts evaluate the ready inputs without regenerating them.
+The [Place-MoL generator](../generate_placemol_macro_partitions.py) also produces
+this layout. Set `CC_INPUT_ROOT` to its output root to evaluate those solutions.
 
 Only the exported partitions and matching seed are required. Original candidate
 JSON and macro-name alias maps are no longer inputs to job submission. Existing
@@ -41,7 +40,7 @@ solution IDs are preserved, including gaps in their numbering.
 
 Edit [config.sh](config.sh) with your fixed CC paths: `CC_BASE`, `TAIWEI_BASE`,
 `ORFS_BASE` and `CC_IMAGE`. `CC_INPUT_ROOT` defaults to
-`$TAIWEI_BASE/partition_experiments`; cases are read from
+`$TAIWEI_BASE/partition_experiments_sa`; cases are read from
 `$CC_INPUT_ROOT/<platform>/<case>/`. `CC_OUTPUT_ROOT` defaults to `$SCRATCH/taiwei`
 and must stay below `$SCRATCH`; saved outputs are not written into the repository.
 Leave `CC_ACCOUNT` empty to use Slurm's default
@@ -240,7 +239,7 @@ size on the x axis, area imbalance on the y axis, and the CSV's composite PPA
 
 ```bash
 python3 -m pip install matplotlib
-cp partition_experiments/nangate45_3D/bp_be/candidates.json \
+cp partition_experiments_sa/nangate45_3D/bp_be/candidates.json \
   cc_results/20261107T012451Z_dw7hy6ps/candidates.json
 python3 plot_partitions.py cc_results/20261107T012451Z_dw7hy6ps
 ```

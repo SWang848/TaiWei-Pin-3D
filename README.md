@@ -272,66 +272,9 @@ file with one `<instance_name> <tier>` row per macro. Physical tier labels are
 2D seed DEF/Verilog; underscores within instance names are significant.
 This input is a two-column text file, not the external algorithm's JSON.
 
-To prepare all solutions from a candidate archive, run the root-level generator:
-
-```bash
-python3 generate_macro_partitions.py partition_experiments/nangate45_3D/bp_be/candidates.json
-```
-
-It creates `solutions/s0000/`, `solutions/s0001/`, and so on beside the input
-JSON, with `macro_partition.txt` and `solution.json` in each folder. Each
-metadata JSON contains only `solution_id`, `source_index`, `source_key`, and
-`cost`. The generator also writes `manifest.tsv` and `macro_name_map.tsv`.
-The candidate JSON uses `solution[0]` for bottom and `solution[1]` for upper.
-The generator translates those indices into Taiwei3D's physical labels:
-the first group is written with label `1`, and the second with label `0`.
-The source JSON and its cost values are preserved.
-
-For a case under `partition_experiments/<platform>/<case>/`, the generator
-automatically finds `designs/<platform>/<case>/config2d.mk`. A fresh case needs
-its RTL, libraries and configuration plus a working Yosys/OpenROAD toolchain;
-it does not need any previous Taiwei3D run, TSV map or partition result.
-
-On the first run it builds an isolated 2D seed using synthesis, floorplan and
-IO placement, then loads the resulting OpenDB database and exports the exact
-`BLOCK*` macro instance/master names. It does not run TritonPart or launch any
-3D candidate jobs. The resulting catalog is the authority for matching the
-candidate names; an old TSV cannot introduce names absent from that catalog.
-
-Preparation is stored under `<output-dir>/preparation/`, with `prepare.log`,
-`macro_names.tsv`, `seed_info.json` and separate `results/`, `logs/`, `objects/`
-and `reports/` directories. The generator retains it by default. In particular,
-`preparation/results/1_synth.sdc`, `2_2_floorplan_io.def`, and
-`2_2_floorplan_io.v`, together with `solutions/`, are the ready inputs for
-the [CC evaluation scripts](cc_script/README.md).
-The CC runner copies these files directly into each job's local workspace and
-saves outputs under `$SCRATCH/taiwei/<run-id>/logs/` and `results/<solution-id>/`.
-Its input and output roots are set in [cc_script/config.sh](cc_script/config.sh).
-
-The cache is reused when its config and exported files match the saved
-fingerprints; use `--rebuild-seed` after RTL or library changes.
-`--keep-preparation` remains accepted for compatibility. Use
-`--discard-preparation` only when the retained 2D seed is not needed; failed
-runs always retain preparation and logs for debugging. A small lock file next
-to the preparation directory coordinates concurrent generators during cleanup.
-
-For a candidate JSON outside the standard case layout, specify the 2D config:
-
-```bash
-python3 generate_macro_partitions.py /path/to/candidates.json \
-  --design-config designs/nangate45_3D/bp_be/config2d.mk
-```
-
-`--output-dir` selects the export directory; `--preparation-dir` selects the
-shared preparation directory. A custom preparation cache still exports the three
-CC seed inputs into `<output-dir>/preparation/results/`. Explicit `--name-map`
-or `--reference-partition` options perform offline partition conversion without
-building a seed; provide the matching seed separately for CC evaluation. Outside the
-standard case layout, an adjacent TSV is also accepted when no design config
-is supplied. All candidates are checked for ambiguous names, missing macros
-and duplicate assignments before writing. Re-running refreshes generated
-files without removing unrelated files. If solution identities or the number
-of folders would conflict with an earlier export, use a fresh output directory.
+The SA and Place-MoL generators below both write `solutions/sNNNN/macro_partition.txt`
+and retain the three matching 2D seed files under `preparation/results/`.
+These files are ready for the [CC evaluation scripts](cc_script/README.md).
 
 To run the **Place-MoL min-cut, max-cut and GNN-cut** algorithms on a TaiWei
 2D seed, use [generate_placemol_macro_partitions.py](generate_placemol_macro_partitions.py):
@@ -457,22 +400,21 @@ python3 generate_sa_macro_partitions.py designs/nangate45_3D/bp_be/config2d.mk
 
 Its input is the TaiWei **2D design config**, including the RTL/library paths
 already used by the flow. It builds the same private synthesis/floorplan/IO seed
-as the candidate converter, then reads instance areas, macro master types,
-hierarchy names and signal-net pins from that seed's OpenDB database using
+as Place-MoL, then reads instance areas, macro master types, hierarchy names
+and signal-net pins from that seed's OpenDB database using
 [export_sa_graph.tcl](scripts_openroad/export_sa_graph.tcl). DreamPlace and its
 PlaceDB are not needed. The partitioning implementation uses the standard library;
 Matplotlib generates the plots. Fresh seed preparation needs the usual Yosys and
 OpenROAD toolchain configured through `env.sh`, `YOSYS_EXE`, and `OPENROAD_EXE`.
 
 The default output is `partition_experiments_sa/<platform>/<case>/`. Use
-`--output-dir` to choose another directory. The output contains the same
-`solutions/sNNNN/macro_partition.txt`, `solution.json`, `manifest.tsv`,
-`macro_name_map.tsv`, and retained `preparation/` layout as the candidate
-converter, plus `candidates.json` with exact OpenDB macro names and run settings,
-`hierarchy_tree.txt`, and the plots described below. Each occupied grid cell can export multiple solutions;
-each receives its own solution ID. Duplicate assignments are identified by the
-manifest's `duplicate_of` column. The generated candidate JSON is also accepted
-by [generate_macro_partitions.py](generate_macro_partitions.py).
+`--output-dir` to choose another directory. The output contains
+`solutions/sNNNN/macro_partition.txt` and `solution.json`, plus `manifest.tsv`,
+`macro_name_map.tsv`, and the retained `preparation/` directory.
+`candidates.json` records exact OpenDB macro names and run settings, and
+`hierarchy_tree.txt` records the design hierarchy. Each occupied grid cell can
+export multiple solutions with distinct IDs. The manifest's `duplicate_of`
+column identifies duplicate assignments.
 
 Every SA run also saves `partition_solutions.png` (300 dpi) and
 `partition_solutions.pdf` (vector). The scatter plot uses cut size on the x-axis
@@ -503,7 +445,7 @@ For an existing matching **2D** seed, supply the directory containing
 
 ```bash
 python3 generate_sa_macro_partitions.py designs/nangate45_3D/bp_be/config2d.mk \
-  --seed-results partition_experiments/nangate45_3D/bp_be/preparation/results
+  --seed-results /path/to/2d-seed/results
 ```
 
 The seed is copied into the new preparation directory. `--preparation-dir`

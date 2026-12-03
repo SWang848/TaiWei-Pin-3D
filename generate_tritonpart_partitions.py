@@ -13,7 +13,7 @@ import shutil
 import subprocess
 import tempfile
 
-from generate_macro_partitions import REPO_ROOT, SEED_FILES, file_sha256, seed_make_command, tsv_text
+from partition_algorithms.artifacts import REPO_ROOT, SEED_FILES, file_sha256, seed_make_command, tsv_text
 
 
 OUTPUT_ROOT = REPO_ROOT / "partition_experiments_triton"

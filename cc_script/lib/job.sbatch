@@ -20,7 +20,7 @@ platform="$1"; design="$2"; run_directory="$3"; tier="$4"; iterations="$5"
 : "${SLURM_ARRAY_JOB_ID:?Missing array job ID.}"
 
 code_root="$(realpath -e "$TAIWEI_BASE")"
-input_root="$(realpath -e "${CC_INPUT_ROOT:-$code_root/partition_experiments}")"
+input_root="$(realpath -e "${CC_INPUT_ROOT:-$code_root/partition_experiments_sa}")"
 input_dir="$input_root/$platform/$design"
 output_root="$(realpath -e "$CC_OUTPUT_ROOT")"
 run_dir="$(realpath -e -- "$run_directory")"

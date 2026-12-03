@@ -27,7 +27,10 @@ def read_prepared_inputs(input_dir, limit):
     for name in SEED_FILES:
         path = input_dir / "preparation/results" / name
         if not path.is_file() or path.stat().st_size == 0:
-            raise FileNotFoundError(f"Missing prepared seed: {path}. Run generate_macro_partitions.py first.")
+            raise FileNotFoundError(
+                f"Missing prepared seed: {path}. Prepare the case with generate_sa_macro_partitions.py "
+                "or generate_placemol_macro_partitions.py."
+            )
 
     partitions = sorted((input_dir / "solutions").glob("s[0-9]*/macro_partition.txt"))
     if limit is not None:
@@ -99,7 +102,7 @@ def main():
     env = os.environ
 
     repo = Path(env["TAIWEI_BASE"]).resolve()
-    input_root = Path(env.get("CC_INPUT_ROOT", repo / "partition_experiments")).resolve()
+    input_root = Path(env.get("CC_INPUT_ROOT", repo / "partition_experiments_sa")).resolve()
     scratch = Path(env["SCRATCH"]).resolve()
     output_root = Path(env["CC_OUTPUT_ROOT"]).resolve()
     if not output_root.is_relative_to(scratch) or output_root == scratch:

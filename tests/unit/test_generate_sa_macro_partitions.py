@@ -18,7 +18,7 @@ from unittest import mock
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
-import generate_macro_partitions as exporter
+from partition_algorithms import artifacts as exporter
 import generate_sa_macro_partitions as sa
 
 

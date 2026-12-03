@@ -11,7 +11,7 @@ import math
 from pathlib import Path
 from types import SimpleNamespace
 
-import generate_macro_partitions as exporter
+from partition_algorithms.artifacts import normalize_name
 
 
 @dataclass(frozen=True)
@@ -33,7 +33,7 @@ def read_snapshot(path):
             try:
                 if len(row) == 7 and row[0] == "node" and not nets:
                     _, raw_id, raw_name, master, kind, raw_width, raw_height = row
-                    name = exporter.normalize_name(raw_name)
+                    name = normalize_name(raw_name)
                     width, height = float(raw_width), float(raw_height)
                     if (int(raw_id) != len(instances) or not name or name in names
                             or any(c.isspace() for c in name) or not master
