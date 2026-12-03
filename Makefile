@@ -347,6 +347,11 @@ ord-test-partition:
 	@mkdir -p $(WORK_HOME)/results/$(3D_PLATFORM)/$(DESIGN_NICKNAME)/$(FLOW_VARIANT)
 	@cp -rf $(RESULTS_DIR)/* $(WORK_HOME)/results/$(3D_PLATFORM)/$(DESIGN_NICKNAME)/$(FLOW_VARIANT)/ || true
 
+.PHONY: ord-tritonpart-sweep
+ord-tritonpart-sweep:
+	@$(call _mkstdirs)
+	$(call _or,$(OPENROAD_SCRIPTS_DIR)/tritonpart_sweep.tcl,$(LOG_DIR)/2_tritonpart_sweep.log)
+
 # ----- 3D init -----
 .PHONY: ord-pre-tcl
 ord-pre-tcl:

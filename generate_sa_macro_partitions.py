@@ -38,7 +38,7 @@ import generate_macro_partitions as exporter
 BOTTOM_DIE = 0
 UPPER_DIE = 1
 REPO_ROOT = Path(__file__).resolve().parent
-SEED_FILES = (*exporter.CC_SEED_FILES, "2_2_floorplan_io.odb")
+SEED_FILES = exporter.SEED_FILES
 LOG = logging.getLogger(__name__)
 PLOT_FILES = ("partition_solutions.png", "partition_solutions.pdf")
 

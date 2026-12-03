@@ -1,0 +1,170 @@
+"""Select TaiWei partition indices for backend evaluation using DOPP."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from numpy import ndarray
+
+
+@dataclass(frozen=True)
+class PartitionSolution:
+    index: int
+    path: Path
+    assignments: dict[str, int]
+
+
+def read_partition(path: Path) -> dict[str, int]:
+    """Read the name and partition label on each row."""
+    assignments = {}
+    with path.open(encoding="utf-8-sig") as handle:
+        for line_number, line in enumerate(handle, start=1):
+            line = line.strip()
+            if not line or line.startswith(("#", "//")):
+                continue
+            fields = line.split()
+            if len(fields) != 2 or fields[1] not in {"0", "1"}:
+                raise ValueError(f"{path}:{line_number}: expected NAME followed by 0 or 1")
+            name, label = fields
+            if name in assignments:
+                raise ValueError(f"{path}:{line_number}: duplicate assignment for {name!r}")
+            assignments[name] = int(label)
+    if not assignments:
+        raise ValueError(f"{path}: no partition assignments")
+    return assignments
+
+
+def load_solutions(experiment_dir: Path) -> list[PartitionSolution]:
+    """Load numbered solution directories, preferring macro_partition.txt."""
+    solutions_dir = experiment_dir / "solutions"
+    solutions = {}
+    for folder in sorted(solutions_dir.iterdir()):
+        match = re.fullmatch(r"s([0-9]+)", folder.name)
+        if match is None or not folder.is_dir():
+            continue
+        index = int(match[1])
+        if index in solutions:
+            raise ValueError(f"{folder}: duplicate numeric solution index {index}")
+
+        path = folder / "macro_partition.txt"
+        if not path.is_file():
+            path = folder / "partition.txt"
+        if not path.is_file():
+            raise FileNotFoundError(f"{folder}: expected macro_partition.txt or partition.txt")
+        solutions[index] = PartitionSolution(index, path, read_partition(path))
+
+    if not solutions:
+        raise ValueError(f"{solutions_dir}: no numbered solution directories found")
+    return [solutions[index] for index in sorted(solutions)]
+
+
+def extract_features(solution: PartitionSolution) -> Sequence[float]:
+    """Return a fixed-width numeric feature vector for one partition."""
+    return ()
+
+
+def qr_rank_cleanup(features: ndarray) -> ndarray:
+    """Keep an independent set of feature columns using pivoted QR."""
+    import numpy as np
+    from scipy.linalg import qr
+
+    _, triangular, pivots = qr(features, mode="economic", pivoting=True)
+    rank = int(np.count_nonzero(np.abs(np.diag(triangular)) > 1e-10))
+    independent_columns = np.sort(pivots[:rank])
+    return features[:, independent_columns]
+
+
+def silvey_titterington_torsney_d_optimal(
+    design: ndarray, *, tol: float, max_iter: int
+) -> ndarray:
+    """Use multiplicative updates to compute D-optimal design weights."""
+    import numpy as np
+
+    if max_iter < 1:
+        raise ValueError("max_iter must be positive")
+
+    candidate_count, feature_count = design.shape
+    weights = np.full(candidate_count, 1.0 / candidate_count)
+    for _ in range(max_iter):
+        information = design.T @ (weights[:, None] * design)
+        sign, _ = np.linalg.slogdet(information)
+        if sign <= 0:
+            raise ValueError("D-optimal information matrix is not positive definite")
+
+        solved = np.linalg.solve(information, design.T)
+        sensitivity = np.sum(design * solved.T, axis=1)
+        max_sensitivity = float(np.max(sensitivity))
+        if abs(max_sensitivity - feature_count) <= tol:
+            return weights
+
+        weights *= sensitivity / feature_count
+        total_weight = float(weights.sum())
+        if total_weight <= 0.0 or not np.isfinite(total_weight):
+            raise RuntimeError("D-optimal design produced an invalid weight sum")
+        weights /= total_weight
+
+    raise RuntimeError(
+        f"D-optimal design reached {max_iter} iterations before convergence "
+        f"(maximum sensitivity {max_sensitivity:.6g}, target {feature_count}, tolerance {tol})"
+    )
+
+
+def select_solution_indices(solutions: Sequence[PartitionSolution], budget: int) -> list[int]:
+    """Return solution indices by descending D-optimal weight."""
+    if not 1 <= budget <= len(solutions):
+        raise ValueError(f"budget must be between 1 and {len(solutions)}, got {budget}")
+
+    feature_rows = [extract_features(solution) for solution in solutions]
+    feature_widths = {len(row) for row in feature_rows}
+    if feature_widths == {0}:
+        return []
+    if len(feature_widths) != 1:
+        raise ValueError("every solution must have the same number of features")
+
+    import numpy as np
+
+    features = np.asarray(feature_rows, dtype=np.float64)
+    if features.ndim != 2 or not np.isfinite(features).all():
+        raise ValueError("each feature vector must contain only finite numbers")
+
+    # Rescale columns before removing dependencies so the rank check is unit-independent.
+    column_scale = np.max(np.abs(features), axis=0)
+    column_scale[column_scale == 0] = 1
+    features = qr_rank_cleanup(features / column_scale)
+    if features.shape[1] == 0:
+        raise ValueError("the feature matrix has zero rank")
+
+    basis, _ = np.linalg.qr(features)
+    design = basis * np.sqrt(len(solutions))
+    weights = silvey_titterington_torsney_d_optimal(design, tol=1e-2, max_iter=10_000)
+    selected_rows = np.argsort(-weights, kind="stable")[:budget]
+    return [solutions[row].index for row in selected_rows]
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("experiment_dir", type=Path, help="Experiment directory containing solutions/")
+    parser.add_argument("--budget", type=int, required=True, help="Number of solutions to select")
+    args = parser.parse_args()
+
+    try:
+        solutions = load_solutions(args.experiment_dir)
+        indices = select_solution_indices(solutions, args.budget)
+    except (OSError, ValueError, RuntimeError) as error:
+        parser.error(str(error))
+
+    if not indices:
+        print(f"Loaded {len(solutions)} solutions. The feature function returned no features.", file=sys.stderr)
+    print(json.dumps(indices))
+
+
+if __name__ == "__main__":
+    main()

@@ -211,6 +211,59 @@ Two metrics are central to this flow and are intentionally treated as different 
 
 This distinction is important because a split operation may keep one controlled cross-tier bridge in the physical graph while still converting the original fanout into tier-pure branches for later optimization.
 
+### Logic-on-Logic TritonPart Sweep
+
+Run the baseline partitioner on a TaiWei 2D design config to generate 120
+logic-on-logic partitioning runs per design.
+
+```bash
+source env.sh
+python3 generate_tritonpart_partitions.py designs/nangate45_3D/bp_be/config2d.mk
+```
+
+The sweep crosses the six timing profiles below with balance tolerances
+`1 2 3 4 6` in percentage points and random seeds `1 2 3 4`. It uses two
+partitions, a 50/50 target area split, and TritonPart defaults for the remaining
+options. Use `--timing-profiles`, `--balance-constraints`, or `--seeds` to run a
+subset. `--timing-aware true false` is a shortcut for P1 and P0.
+
+| Profile | Timing-aware | Net weight | Path weight | Snaking weight |
+| --- | --- | ---: | ---: | ---: |
+| `P0_mincut` | false | — | — | — |
+| `P1_default` | true | 1.0 | 1.0 | 1.0 |
+| `P2_weak_timing` | true | 0.25 | 0.25 | 0.25 |
+| `P3_net_oriented` | true | 4.0 | 1.0 | 1.0 |
+| `P4_path_oriented` | true | 1.0 | 4.0 | 1.0 |
+| `P5_snaking_oriented` | true | 1.0 | 1.0 | 4.0 |
+
+All configurations use the same 2D seed. The program looks for a matching
+prepared SA seed and builds one with the configured Yosys/OpenROAD toolchain if
+needed. Use `--seed-results` to supply a matching seed directory, or
+`--fresh-seed` to force a build. Reused ODB files require a compatible OpenROAD
+build.
+
+The default sweep directory is `partition_experiments_triton/<platform>/<case>/`.
+Choose a new directory with `--output-dir` to keep another sweep for the same
+case. The sweep stores its seed in `preparation/results/` and every raw
+assignment and its metadata under
+`runs/<configuration_id>/`. The `manifest.tsv` records all runs with their
+settings, cut-net count, realized cluster areas, TritonPart wall time, and
+retention status. Cut counts use TaiWei's baseline pin-side evaluation policy.
+
+Point DOPP at the case directory, which contains the assignments and metadata
+in `solutions/sNNNN/`. The sweep retains the first feasible occurrence of each
+assignment in grid order. Feasibility requires two positive-area tiers within
+the run's area tolerance. Assignments with the same instance and port membership are equivalent
+under a global exchange of cluster labels. Every unique feasible assignment is
+retained regardless of cutsize.
+
+To load a candidate into the native OpenROAD 3D view stage, place the matching
+`1_synth.sdc`, `2_2_floorplan_io.def`, `2_2_floorplan_io.v`, and the candidate's
+`partition.txt` in the same 3D results directory. Run `make ord-pre` with the
+design's 3D `config.mk`, an explicit `FLOW_VARIANT`, and `RESULTS_DIR` pointing
+to that directory. Leave `MACRO_PARTITION_FILE` unset so the flow reads the full
+assignment and applies its usual cluster-to-tier orientation.
+
 ### External Macro Partitions
 
 Set `MACRO_PARTITION_FILE` to bypass TritonPart and import a macro-only text

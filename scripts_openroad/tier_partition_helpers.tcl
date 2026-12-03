@@ -51,29 +51,6 @@ proc _clamp01 {x} {
   return $x
 }
 
-# ------------------------------------------------------------
-# Knobs (override via env)
-# ------------------------------------------------------------
-set ::PAR_BAL_LO_DEFAULT   1.0
-set ::PAR_BAL_HI_DEFAULT   6.0
-set ::PAR_BAL_ITER_DEFAULT 11
-
-set ::PAR_BAL_ITER [expr {int([_get PAR_BAL_ITERATION $::PAR_BAL_ITER_DEFAULT])}]
-if {$::PAR_BAL_ITER < 2} {
-  utl::error PAR 965 "PAR_BAL_ITERATION must be >= 2."
-}
-
-set ::PAR_BAL_LO [expr {double([_get PAR_BAL_LO $::PAR_BAL_LO_DEFAULT])}]
-set ::PAR_BAL_HI [expr {double([_get PAR_BAL_HI $::PAR_BAL_HI_DEFAULT])}]
-if {$::PAR_BAL_HI < $::PAR_BAL_LO} {
-  set tmp $::PAR_BAL_LO
-  set ::PAR_BAL_LO $::PAR_BAL_HI
-  set ::PAR_BAL_HI $tmp
-}
-
-# Deterministic seed
-set ::PAR_FIXED_SEED 1
-
 # hb_layer density-based cut budget knobs
 set ::HB_CUT_LAYER         "hb_layer"
 set ::HB_LAYER_WIDTH_UM    0.5
@@ -92,17 +69,6 @@ set ::PIN_PARTITION_MODE_B [expr {int([_get PIN_PARTITION_MODE_B 0])}]
 if {$::PIN_PARTITION_MODE_B != 0 && $::PIN_PARTITION_MODE_B != 1} {
   utl::error PAR 967 "PIN_PARTITION_MODE_B must be 0 or 1."
 }
-
-# ------------------------------------------------------------
-# Load design + floorplan
-# ------------------------------------------------------------
-load_design 2_2_floorplan_io.odb 1_synth.sdc "Start Triton Partitioning (N-point sweep)"
-
-set fp_def [file join $::env(RESULTS_DIR) 2_2_floorplan_io.def]
-if {![file exists $fp_def]} {
-  utl::error PAR 961 "Floorplan DEF not found: $fp_def"
-}
-# read_def -floorplan_initialize $fp_def
 
 # ------------------------------------------------------------
 # ODB helpers: die area, dbu
@@ -358,6 +324,8 @@ proc calc_part_area_balance_from_solution {solution_file target_base_balance} {
 
   set a0 0.0
   set a1 0.0
+  set count0 0
+  set count1 0
 
   foreach inst [odb::dbBlock_getInsts $block] {
     set iname [odb::dbInst_getName $inst]
@@ -366,8 +334,10 @@ proc calc_part_area_balance_from_solution {solution_file target_base_balance} {
     set area [_inst_area_dbu2 $inst]
     if {$pid == 0} {
       set a0 [expr {$a0 + $area}]
+      incr count0
     } else {
       set a1 [expr {$a1 + $area}]
+      incr count1
     }
   }
 
@@ -385,6 +355,7 @@ proc calc_part_area_balance_from_solution {solution_file target_base_balance} {
 
   return [dict create \
     area0 $a0 area1 $a1 \
+    count0 $count0 count1 $count1 \
     ratio0 $r0 ratio1 $r1 \
     target0 $t0 target1 $t1 \
     balance_err $balance_err]
@@ -478,11 +449,11 @@ proc candidate_better {cur best mode} {
 }
 
 # ------------------------------------------------------------
-# TritonPart runner (timing-aware)
+# TritonPart runner
 # ------------------------------------------------------------
-proc run_triton_part {solution_file ub seed base_balance} {
-  puts [format {INFO %s: triton_part_design ub=%.6f seed=%d timing_aware=true base_balance=%s pin_constraints=disabled -> %s} \
-    [_ts] $ub $seed $base_balance $solution_file]
+proc run_triton_part {solution_file ub seed base_balance {timing_aware true} {timing_weights {}}} {
+  puts [format {INFO %s: triton_part_design ub=%.6f seed=%d timing_aware=%s base_balance=%s pin_constraints=disabled -> %s} \
+    [_ts] $ub $seed $timing_aware $base_balance $solution_file]
   flush stdout
 
   triton_part_design \
@@ -491,7 +462,8 @@ proc run_triton_part {solution_file ub seed base_balance} {
     -base_balance $base_balance \
     -seed $seed \
     -solution_file $solution_file \
-    -timing_aware_flag true
+    -timing_aware_flag $timing_aware \
+    {*}$timing_weights
 }
 
 proc evaluate_candidate {point mode target_balance target_cut out_dir} {

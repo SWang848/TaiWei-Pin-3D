@@ -37,6 +37,7 @@ PREPARATION_CONTENTS = {
     "results", "logs", "objects", "reports",
 }
 CC_SEED_FILES = ("1_synth.sdc", "2_2_floorplan_io.def", "2_2_floorplan_io.v")
+SEED_FILES = (*CC_SEED_FILES, "2_2_floorplan_io.odb")
 
 
 def unique_object(pairs):
@@ -164,6 +165,19 @@ def file_sha256(path):
     return digest.hexdigest()
 
 
+def seed_make_command(config, preparation_dir, variant):
+    return [
+        "make", "--no-print-directory", "-B", "-j1",
+        f"DESIGN_CONFIG={config}", f"FLOW_HOME={REPO_ROOT}",
+        f"DESIGN_HOME={REPO_ROOT / 'designs'}", f"PLATFORM_HOME={REPO_ROOT / 'platforms'}",
+        f"OPENROAD_SCRIPTS_DIR={REPO_ROOT / 'scripts_openroad'}", f"UTILS_DIR={REPO_ROOT / 'util'}",
+        f"WORK_HOME={preparation_dir}", f"FLOW_VARIANT={variant}", "USE_FLOW=openroad",
+        "DESIGN_DIMENSION=2D", "MACRO_PARTITION_FILE=",
+        f"RESULTS_DIR={preparation_dir / 'results'}", f"LOG_DIR={preparation_dir / 'logs'}",
+        f"OBJECTS_DIR={preparation_dir / 'objects'}", f"REPORTS_DIR={preparation_dir / 'reports'}",
+    ]
+
+
 def prepare_macro_inventory(config, preparation_dir, rebuild_seed=False):
     """Bootstrap only the 2D front end, isolated from normal result variants."""
     preparation_dir.mkdir(parents=True, exist_ok=True)
@@ -173,9 +187,7 @@ def prepare_macro_inventory(config, preparation_dir, rebuild_seed=False):
         "design_config": str(config),
         "config_sha256": hashlib.sha256(config.read_bytes()).hexdigest(),
     }
-    required = [preparation_dir / "results" / name for name in (
-        "1_synth.sdc", "2_2_floorplan_io.odb", "2_2_floorplan_io.def", "2_2_floorplan_io.v",
-    )]
+    required = [preparation_dir / "results" / name for name in SEED_FILES]
     # Multiple generators may share one case's preparation directory.
     with (preparation_dir / ".prepare.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -195,14 +207,7 @@ def prepare_macro_inventory(config, preparation_dir, rebuild_seed=False):
         state = {**identity, "status": "preparing"}
         write_if_changed(state_path, json.dumps(state, indent=2) + "\n")
         command = [
-            "make", "--no-print-directory", "-B", "-j1",
-            f"DESIGN_CONFIG={config}", f"FLOW_HOME={REPO_ROOT}",
-            f"DESIGN_HOME={REPO_ROOT / 'designs'}", f"PLATFORM_HOME={REPO_ROOT / 'platforms'}",
-            f"OPENROAD_SCRIPTS_DIR={REPO_ROOT / 'scripts_openroad'}", f"UTILS_DIR={REPO_ROOT / 'util'}",
-            f"WORK_HOME={preparation_dir}", "FLOW_VARIANT=macro_seed", "USE_FLOW=openroad",
-            "DESIGN_DIMENSION=2D", "MACRO_PARTITION_FILE=",
-            f"RESULTS_DIR={preparation_dir / 'results'}", f"LOG_DIR={preparation_dir / 'logs'}",
-            f"OBJECTS_DIR={preparation_dir / 'objects'}", f"REPORTS_DIR={preparation_dir / 'reports'}",
+            *seed_make_command(config, preparation_dir, "macro_seed"),
             f"MACRO_NAMES_FILE={inventory}",
             "ord-check-macro-tools", "ord-synth", "ord-preplace", "ord-export-macro-names",
         ]

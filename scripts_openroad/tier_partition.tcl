@@ -48,6 +48,24 @@ if {![llength [info commands evaluate_candidate]]} {
   source $::env(OPENROAD_SCRIPTS_DIR)/tier_partition_helpers.tcl
 }
 
+set ::PAR_BAL_ITER [expr {int([_get PAR_BAL_ITERATION 11])}]
+if {$::PAR_BAL_ITER < 2} {
+  utl::error PAR 965 "PAR_BAL_ITERATION must be >= 2."
+}
+set ::PAR_BAL_LO [expr {double([_get PAR_BAL_LO 1.0])}]
+set ::PAR_BAL_HI [expr {double([_get PAR_BAL_HI 6.0])}]
+if {$::PAR_BAL_HI < $::PAR_BAL_LO} {
+  lassign [list $::PAR_BAL_HI $::PAR_BAL_LO] ::PAR_BAL_LO ::PAR_BAL_HI
+}
+set ::PAR_FIXED_SEED 1
+
+set seed_dir $::env(RESULTS_DIR)
+load_design [file join $seed_dir 2_2_floorplan_io.odb] [file join $seed_dir 1_synth.sdc] "Start Triton Partitioning (N-point sweep)"
+set fp_def [file join $seed_dir 2_2_floorplan_io.def]
+if {![file exists $fp_def]} {
+  utl::error PAR 961 "Floorplan DEF not found: $fp_def"
+}
+
 # Target cut budget from hb_layer density
 # ------------------------------------------------------------
 puts [format {INFO %s: HB layer=%s width=%.3fum spacing=%.3fum (pitch=%.3fum) density=%.3f cuts_per_net=%d tol=%d} \

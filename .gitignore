@@ -52,6 +52,9 @@ work.codex/
 # SA generates its own candidates and prepared seed from a 2D design config.
 /partition_experiments_sa/
 
+# TritonPart generates full tier partitions and a shared 2D seed.
+/partition_experiments_triton/
+
 # Place-MoL generates partitions and a private/reusable 2D preparation seed.
 /partition_experiments_placemol/
 
