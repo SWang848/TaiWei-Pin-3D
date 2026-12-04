@@ -3,8 +3,8 @@
 
     python3 generate_sa_macro_partitions.py designs/nangate45_3D/bp_be/config2d.mk
 
-Builds a private 2D seed, reads its OpenDB instances and nets, and writes
-solutions/, manifest.tsv, macro_name_map.tsv, preparation/, candidates.json,
+Uses a shared 2D seed, reads its OpenDB instances and nets, and writes
+solutions/, manifest.tsv, macro_name_map.tsv, candidates.json,
 and hierarchy_tree.txt.
 Use --seed-results to import an existing matching 2D seed without synthesis.
 Reruns reuse preparation and replace generated partitions with the new settings.
@@ -491,33 +491,6 @@ def load_or_export_graph(seed_db, graph_path, log_path, net_pin_limit=10, *,
     return graph
 
 
-def import_seed_results(source, preparation_dir):
-    """Copy a complete existing 2D seed; never silently replace another seed."""
-    sources = [source / name for name in SEED_FILES]
-    missing = [str(path) for path in sources if not path.is_file() or path.stat().st_size == 0]
-    if missing:
-        raise ValueError(f"Incomplete 2D seed results: {missing}")
-    destination = preparation_dir / "results"
-    for path in sources:
-        target = destination / path.name
-        if target.is_file() and exporter.file_sha256(target) != exporter.file_sha256(path):
-            raise ValueError(f"Existing preparation contains a different seed: {target}; use a fresh preparation directory")
-    destination.mkdir(parents=True, exist_ok=True)
-    for path in sources:
-        target = destination / path.name
-        # Existing targets were checked above; identical seeds need no copying.
-        if target.is_file():
-            continue
-        with tempfile.NamedTemporaryFile(dir=destination, delete=False) as handle:
-            temporary = Path(handle.name)
-        try:
-            shutil.copy2(path, temporary)
-            os.replace(temporary, target)
-        finally:
-            if temporary.exists():
-                temporary.unlink()
-
-
 def replace_partition_outputs(output_dir, files):
     """Refresh generated partitions and remove only obsolete generated files."""
     expected_ids = {Path(name).parts[1] for name in files if name.startswith("solutions/")}
@@ -563,39 +536,19 @@ def generate(design_config, output_dir=None, *, preparation_dir=None, seed_resul
     if make_plots:
         plotting_module()  # Report missing dependencies before preparing or replacing outputs.
     output_dir = (Path(output_dir).resolve() if output_dir is not None else
-                  REPO_ROOT / "partition_experiments_sa" / config.parent.parent.name / config.parent.name)
-    preparation_dir = Path(preparation_dir).resolve() if preparation_dir is not None else output_dir / "preparation"
+                  exporter.experiment_case(config) / "sa")
+    prepared = exporter.prepare_shared_seed(config, store=preparation_dir, seed_results=seed_results, rebuild=rebuild_seed)
+    seed_db = prepared / "results/2_2_floorplan_io.odb"
     candidates = output_dir / "candidates.json"
 
-    with exporter.preparation_lifecycle_lock(preparation_dir):
-        if seed_results is None:
-            masters = exporter.prepare_macro_inventory(config, preparation_dir, rebuild_seed)
-        else:
-            import_seed_results(Path(seed_results).resolve(), preparation_dir)
-            masters = None
-        graph_path = preparation_dir / "results" / "sa_graph.tsv"
+    with exporter.preparation_lifecycle_lock(output_dir):
+        graph_path = output_dir / "cache/sa_graph.tsv"
         graph = load_or_export_graph(
-            preparation_dir / "results" / "2_2_floorplan_io.odb", graph_path,
-            preparation_dir / "logs" / "sa_graph.log", net_pin_limit,
+            seed_db, graph_path, output_dir / "cache/sa_graph.log", net_pin_limit,
             previous_candidates=candidates, rebuild=rebuild_seed,
         )
-        graph_masters = {node.name: node.master for node in graph.nodes.values() if node.is_macro}
-        if masters is not None and masters != graph_masters:
-            raise ValueError("SA graph macro inventory differs from the prepared 2D seed")
-        masters = graph_masters
-        if seed_results is not None:
-            inventory = preparation_dir / "macro_names.tsv"
-            exporter.write_if_changed(inventory, exporter.tsv_text([
-                ["instance_name", "master_name"], *sorted(masters.items()),
-            ]))
-            state = {
-                "status": "complete", "design_config": str(config),
-                "config_sha256": exporter.file_sha256(config), "macro_count": len(masters),
-                "inventory_sha256": exporter.file_sha256(inventory),
-                "seed_sha256": {name: exporter.file_sha256(preparation_dir / "results" / name) for name in SEED_FILES},
-                "seed_source": str(Path(seed_results).resolve()),
-            }
-            exporter.write_if_changed(preparation_dir / "seed_info.json", json.dumps(state, indent=2) + "\n")
+        masters = {node.name: node.master for node in graph.nodes.values() if node.is_macro}
+        exporter.record_seed_macros(prepared, masters)
         LOG.info("Loaded %d instances (%d macros), %d clique edges", len(graph.nodes), len(masters),
                  sum(sum(neighbors.values()) for neighbors in graph.adjacency.values()) // 2)
         optimizer = HMSA(graph, seed=seed, grid_size=grid_size, grid_cell_capacity=grid_cell_capacity,
@@ -607,7 +560,7 @@ def generate(design_config, output_dir=None, *, preparation_dir=None, seed_resul
         document["run"] = {
             "algorithm": "TaiWei hierarchy-aware multi-objective simulated annealing",
             "design_config": str(config), "graph_sha256": exporter.file_sha256(graph_path),
-            "seed_odb_sha256": exporter.file_sha256(preparation_dir / "results" / "2_2_floorplan_io.odb"),
+            "seed_odb_sha256": exporter.file_sha256(seed_db), **exporter.seed_reference(prepared, output_dir),
             "standard_cell_tier": "bottom", "area_unit": "um^2", "cut_metric": "clique edge multiplicity",
             "seed": seed, "grid_size": grid_size, "grid_cell_capacity": grid_cell_capacity,
             "grid_based_multi_objective": grid_based_multi_objective, "hierarchy_aware_move": hierarchy_aware_move,
@@ -621,7 +574,6 @@ def generate(design_config, output_dir=None, *, preparation_dir=None, seed_resul
             staged = Path(temporary) / "candidates.json"
             staged.write_text(text, encoding="utf-8")
             files, count = exporter.prepare_files(staged, {}, masters)
-        exporter.export_cc_seed(preparation_dir, output_dir)
         files["candidates.json"] = text
         files["hierarchy_tree.txt"] = optimizer.hierarchy_tree.as_text()
         replace_partition_outputs(output_dir, files)
@@ -637,8 +589,8 @@ def main(argv=None):
                         help="Plot an existing candidates.json without running preparation or SA")
     parser.add_argument("--no-plot", action="store_true", help="Skip plotting; Matplotlib is not required")
     parser.add_argument("--output-dir", type=Path,
-                        help="Default: partition_experiments_sa/<platform>/<case>; reruns replace generated partitions")
-    parser.add_argument("--preparation-dir", type=Path, help="Reusable 2D preparation cache (default: <output-dir>/preparation)")
+                        help="Default: partition_experiments/<platform>/<case>/sa; reruns replace generated partitions")
+    parser.add_argument("--preparation-dir", type=Path, help="Override the shared 2D preparation directory")
     parser.add_argument("--seed-results", type=Path, help="Import an existing matching 2D results directory, including its ODB")
     parser.add_argument("--rebuild-seed", action="store_true", help="Rebuild after RTL/library changes")
     parser.add_argument("--seed", type=int, default=42)
@@ -677,7 +629,7 @@ def main(argv=None):
     except (OSError, ValueError, RuntimeError) as error:
         parser.exit(2, f"error: {error}\n")
     print(f"Generated {count} solution folders under {directory / 'solutions'}")
-    print(f"2D seed inputs for CC evaluation: {directory / 'preparation' / 'results'}")
+    print(f"2D seed inputs for CC evaluation: {exporter.method_seed(directory) / 'results'}")
     if not args.no_plot:
         for name in PLOT_FILES:
             print(f"Saved plot: {directory / name}")

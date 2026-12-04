@@ -24,7 +24,7 @@ foreach inst [$block getInsts] {
   }
   dict set macros $name $master_name
 }
-if {[dict size $macros] == 0} {
+if {[dict size $macros] == 0 && (![info exists ::env(ALLOW_EMPTY_MACRO_NAMES)] || $::env(ALLOW_EMPTY_MACRO_NAMES) ne "1")} {
   error "No BLOCK macros found in the loaded 2D seed: $seed_path"
 }
 

@@ -8,17 +8,18 @@ the parallel 3D evaluation jobs.
 For `bp_be`, the existing input folder must contain:
 
 ```text
-partition_experiments_sa/nangate45_3D/bp_be/
-  preparation/results/
-    1_synth.sdc
-    2_2_floorplan_io.def
-    2_2_floorplan_io.v
-  solutions/
-    s0000/macro_partition.txt
-    s0000/solution.json           Optional source key and cost
-    s0001/macro_partition.txt
-    s0001/solution.json
-    ...
+partition_experiments/nangate45_3D/bp_be/
+  preparation/<seed-id>/
+    seed_info.json
+    results/
+      1_synth.sdc
+      2_2_floorplan_io.def
+      2_2_floorplan_io.v
+      2_2_floorplan_io.odb
+  sa/
+    candidates.json
+    solutions/s0000/macro_partition.txt
+    solutions/s0000/solution.json
 ```
 
 The [SA generator](../generate_sa_macro_partitions.py) prepares this layout
@@ -29,19 +30,20 @@ source env.sh
 python3 generate_sa_macro_partitions.py designs/nangate45_3D/bp_be/config2d.mk --no-plot
 ```
 
-The [Place-MoL generator](../generate_placemol_macro_partitions.py) also produces
-this layout. Set `CC_INPUT_ROOT` to its output root to evaluate those solutions.
-
-Only the exported partitions and matching seed are required. Original candidate
-JSON and macro-name alias maps are no longer inputs to job submission. Existing
-solution IDs are preserved, including gaps in their numbering.
+The [Place-MoL generator](../generate_placemol_macro_partitions.py) writes
+macro-only assignments under `placemol/`. The
+[TritonPart sweep](../generate_tritonpart_partitions.py) writes full assignments
+as `triton/solutions/sNNNN/partition.txt`. Submission uses the seed reference
+in `candidates.json` for SA and Place-MoL and in `sweep.json` for TritonPart.
+Each worker copies the matching SDC, DEF, and Verilog to node-local storage.
+Existing solution IDs are preserved, including gaps in their numbering.
 
 ## 2. Set paths once
 
 Edit [config.sh](config.sh) with your fixed CC paths: `CC_BASE`, `TAIWEI_BASE`,
 `ORFS_BASE` and `CC_IMAGE`. `CC_INPUT_ROOT` defaults to
-`$TAIWEI_BASE/partition_experiments_sa`; cases are read from
-`$CC_INPUT_ROOT/<platform>/<case>/`. `CC_OUTPUT_ROOT` defaults to `$SCRATCH/taiwei`
+`$TAIWEI_BASE/partition_experiments`. Submission reads
+`$CC_INPUT_ROOT/<platform>/<case>/<method>/`. `CC_OUTPUT_ROOT` defaults to `$SCRATCH/taiwei`
 and must stay below `$SCRATCH`; saved outputs are not written into the repository.
 Leave `CC_ACCOUNT` empty to use Slurm's default
 allocation, or set it if the cluster requires an explicit project.
@@ -53,14 +55,17 @@ CPU, memory, time, platform and tier settings are in the same file.
 # Evaluate the ready bp_be partitions, with at most four concurrent jobs.
 bash cc_script/run.sh bp_be 4
 
-# Another prepared case.
-bash cc_script/run.sh bp_fe 4
+# Evaluate Place-MoL assignments.
+bash cc_script/run.sh bp_fe 4 --method placemol
+
+# Evaluate TritonPart assignments.
+bash cc_script/run.sh bp_be 4 --method triton
 
 # Check the ready inputs and preview without submitting.
 bash cc_script/run.sh bp_be 4 --dry-run
 ```
 
-The entry script resolves its own location, so it also works when launched by
+`--method` defaults to `sa`. The entry script resolves its own location, so it also works when launched by
 absolute path from another directory. Invalid settings and missing prepared inputs
 are rejected before a run directory is created or jobs are submitted.
 
@@ -239,7 +244,7 @@ size on the x axis, area imbalance on the y axis, and the CSV's composite PPA
 
 ```bash
 python3 -m pip install matplotlib
-cp partition_experiments_sa/nangate45_3D/bp_be/candidates.json \
+cp partition_experiments/nangate45_3D/bp_be/sa/candidates.json \
   cc_results/20261107T012451Z_dw7hy6ps/candidates.json
 python3 plot_partitions.py cc_results/20261107T012451Z_dw7hy6ps
 ```

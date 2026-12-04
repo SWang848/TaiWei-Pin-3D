@@ -27,6 +27,7 @@ class ComputeCanadaScriptsTest(unittest.TestCase):
         self.output_root = self.scratch / "taiwei"
         self.repo = self.base / "TaiWei-Pin-3D"
         shutil.copytree(REPO_ROOT / "cc_script", self.repo / "cc_script")
+        shutil.copytree(REPO_ROOT / "partition_algorithms", self.repo / "partition_algorithms")
         design_dir = self.repo / "designs/nangate45_3D/bp_be"
         design_dir.mkdir(parents=True)
         for filename in ("config.mk", "config2d.mk"):
@@ -343,7 +344,7 @@ print(1001 + len(calls))
         self.assertEqual(metadata["solutions"][0]["solution_id"], "s0000")
         self.assertIsNone(metadata["solutions"][0]["cost"])
 
-    def make_worker_fixture(self):
+    def make_worker_fixture(self, *arguments):
         launcher = self.repo / "test/openroad/ORD_3D_NEW_FLOW.sh"
         launcher.parent.mkdir(parents=True)
         launcher.write_text("""#!/bin/bash
@@ -356,13 +357,13 @@ for tree in logs objects; do
   mkdir -p "$tree/$1/$4/$2"
   printf 'mock %s\\n' "$tree" > "$tree/$1/$4/$2/stage.txt"
 done
-printf '%s\\t%s\\t%s\\n' "$MACRO_PARTITION_FILE" "$STD_CELL_TIER" "$OUTER_ITERATIONS" > "$directory/launcher.tsv"
+printf '%s\\t%s\\t%s\\n' "${MACRO_PARTITION_FILE:-}" "$STD_CELL_TIER" "$OUTER_ITERATIONS" > "$directory/launcher.tsv"
 printf 'mock flow in %s\\n' "$PWD"
 if [[ "${CC_TEST_FLOW_SLEEP:-0}" == 1 ]]; then touch "$CC_TEST_STARTED"; exec sleep 60; fi
 if [[ "${CC_TEST_FLOW_EXIT:-0}" != 0 ]]; then exit "$CC_TEST_FLOW_EXIT"; fi
 if [[ "${CC_TEST_NO_METRICS:-0}" != 1 ]]; then printf '{}\\n' > "$directory/openroad_eval.json"; fi
 """)
-        result = self.submit()
+        result = self.submit(*arguments)
         self.assertEqual(result.returncode, 0, result.stderr)
         run_path = next(line.removeprefix("Run directory: ") for line in result.stdout.splitlines()
                         if line.startswith("Run directory: "))
@@ -433,6 +434,36 @@ if [[ "${CC_TEST_NO_METRICS:-0}" != 1 ]]; then printf '{}\\n' > "$directory/open
         self.assertEqual(len({row["repo"] for row in calls}), 2)
         self.assertTrue(all("NUM_CORES=6" in row["args"] for row in calls))
         self.assertTrue(all("build" not in row["args"] for row in calls))
+
+    def test_triton_worker_stages_its_pinned_seed_and_full_partition(self):
+        method = self.case_dir / "triton"
+        solution = method / "solutions/s0000"
+        solution.mkdir(parents=True)
+        assignment = "ram_a 1\nlogic_cell 0\n"
+        (solution / "partition.txt").write_text(assignment)
+        seed = self.seed.parent / "seed-original"
+        shutil.copytree(self.seed, seed / "results")
+        (seed / "seed_info.json").write_text(json.dumps({"seed_id": seed.name}))
+        (seed / "results/1_synth.sdc").write_text("pinned synthesis constraints\n")
+        (self.seed.parent / "current.json").write_text(json.dumps({"seed_id": "seed-newer"}))
+        (method / "sweep.json").write_text(json.dumps({
+            "seed_id": seed.name, "seed_directory": f"../preparation/{seed.name}",
+        }))
+        run_dir = self.make_worker_fixture("--method", "triton")
+        metadata = json.loads((run_dir / "logs/submission.json").read_text())
+        self.assertEqual(metadata["method"], "triton")
+        self.assertEqual(metadata["seed_results_directory"], str(seed / "results"))
+
+        call, = self.submission_calls()
+        _, environment = self.job_command()
+        worker = subprocess.run(["bash", *call[-9:]], env=environment, text=True, capture_output=True, timeout=30)
+        self.assertEqual(worker.returncode, 0, worker.stderr + worker.stdout)
+        local_repo, = (self.base / "node-local/task_0_r0").glob("taiwei.*/TaiWei-Pin-3D")
+        variant = Path("nangate45_3D/bp_be/cc_2000_s0000")
+        self.assertEqual((local_repo / "results" / variant / "partition.txt").read_text(), assignment)
+        self.assertEqual((local_repo / "results" / variant / "1_synth.sdc").read_text(),
+                         "pinned synthesis constraints\n")
+        self.assertTrue((local_repo / "reports" / variant / "launcher.tsv").read_text().startswith("\t"))
 
     def test_runtime_failure_before_flow_keeps_an_archived_diagnostic(self):
         run_dir = self.ready_fixture()

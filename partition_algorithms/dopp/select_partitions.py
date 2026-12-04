@@ -151,7 +151,8 @@ def select_solution_indices(solutions: Sequence[PartitionSolution], budget: int)
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("experiment_dir", type=Path, help="Experiment directory containing solutions/")
+    parser.add_argument("experiment_dir", type=Path,
+                        help="Method directory containing solutions/, e.g. partition_experiments/<platform>/<case>/triton")
     parser.add_argument("--budget", type=int, required=True, help="Number of solutions to select")
     args = parser.parse_args()
 

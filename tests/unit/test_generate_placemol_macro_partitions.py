@@ -139,9 +139,10 @@ class IntegrationTests(unittest.TestCase):
         environment.start()
         self.addCleanup(environment.stop)
         self.output = self.root / "out"
+        self.store = self.root / "preparation"
 
     def generate(self, **options):
-        settings = dict(seed_results=self.seed, method="min-cut", make_plots=False)
+        settings = dict(seed_results=self.seed, preparation_dir=self.store, method="min-cut", make_plots=False)
         settings.update(options)
         with redirect_stdout(io.StringIO()):
             return flow.generate(self.config, self.output, **settings)
@@ -166,15 +167,18 @@ class IntegrationTests(unittest.TestCase):
                            if line and not line.startswith("#"))
         self.assertEqual(assignments, {name: str(1 - group) for group, names in enumerate(record["solution"]) for name in names})
         self.assertEqual(len(assignments), 3)
+        seed = flow.exporter.method_seed(output)
         for name in flow.exporter.CC_SEED_FILES:
-            self.assertEqual((output / "preparation/results" / name).read_bytes(), (self.seed / name).read_bytes())
+            self.assertEqual((seed / "results" / name).read_bytes(), (self.seed / name).read_bytes())
         with (output / "metrics.tsv").open() as handle:
             row = next(csv.DictReader(handle, delimiter="\t"))
         self.assertEqual(row["method"], "min-cut")
         self.assertEqual(float(row["cut_weight"]), record["cost"][0])
         metadata = json.loads((output / "solutions/s0000/solution.json").read_text())
         self.assertEqual(metadata["metrics"], record["metrics"])
-        self.assertTrue((cache / "results/2_2_floorplan_io.odb").is_file())
+        self.assertEqual(seed.parent, cache)
+        self.assertTrue((seed / "results/2_2_floorplan_io.odb").is_file())
+        self.assertTrue((output / "cache/placemol_graph.tsv").is_file())
 
     def test_cached_seed_reuses_graph_and_changed_parameters_rebuild_in_memory(self):
         self.generate()

@@ -236,21 +236,21 @@ subset. `--timing-aware true false` is a shortcut for P1 and P0.
 | `P4_path_oriented` | true | 1.0 | 4.0 | 1.0 |
 | `P5_snaking_oriented` | true | 1.0 | 1.0 | 4.0 |
 
-All configurations use the same 2D seed. The program looks for a matching
-prepared SA seed and builds one with the configured Yosys/OpenROAD toolchain if
-needed. Use `--seed-results` to supply a matching seed directory, or
-`--fresh-seed` to force a build. Reused ODB files require a compatible OpenROAD
-build.
+All configurations use one version of the case's shared 2D seed. The
+generator reuses the current matching seed or builds one with Yosys and
+OpenROAD. Use `--seed-results` to import a matching 2D results directory,
+`--preparation-dir` to override the shared seed location, or `--fresh-seed`
+to rebuild it. Reused ODB files require a compatible OpenROAD build.
 
-The default sweep directory is `partition_experiments_triton/<platform>/<case>/`.
+The default sweep directory is `partition_experiments/<platform>/<case>/triton/`.
 Choose a new directory with `--output-dir` to keep another sweep for the same
-case. The sweep stores its seed in `preparation/results/` and every raw
-assignment and its metadata under
+case. The sweep records the seed ID and its relative path in `sweep.json`.
+It stores every raw assignment and its metadata under
 `runs/<configuration_id>/`. The `manifest.tsv` records all runs with their
 settings, cut-net count, realized cluster areas, TritonPart wall time, and
 retention status. Cut counts use TaiWei's baseline pin-side evaluation policy.
 
-Point DOPP at the case directory, which contains the assignments and metadata
+Point DOPP at the `triton/` directory, which contains the assignments and metadata
 in `solutions/sNNNN/`. The sweep retains the first feasible occurrence of each
 assignment in grid order. Feasibility requires two positive-area tiers within
 the run's area tolerance. Assignments with the same instance and port membership are equivalent
@@ -264,6 +264,44 @@ design's 3D `config.mk`, an explicit `FLOW_VARIANT`, and `RESULTS_DIR` pointing
 to that directory. Leave `MACRO_PARTITION_FILE` unset so the flow reads the full
 assignment and applies its usual cluster-to-tier orientation.
 
+### Partition experiment directories
+
+```text
+partition_experiments/<platform>/<case>/
+  preparation/
+    current.json
+    <seed-id>/
+      seed_info.json
+      macro_names.tsv
+      logs/
+      results/
+        1_synth.sdc
+        2_2_floorplan_io.def
+        2_2_floorplan_io.odb
+        2_2_floorplan_io.v
+  sa/
+    cache/sa_graph.tsv
+    candidates.json
+    manifest.tsv
+    solutions/sNNNN/macro_partition.txt
+  placemol/
+    cache/placemol_graph.tsv
+    candidates.json
+    manifest.tsv
+    solutions/sNNNN/macro_partition.txt
+  triton/
+    sweep.json
+    manifest.tsv
+    runs/<configuration-id>/partition.txt
+    solutions/sNNNN/partition.txt
+```
+
+The four seed file hashes determine the seed ID. Each method records which
+version it used. Rebuilding or importing a different seed updates
+`preparation/current.json` and keeps earlier versions available for existing
+candidates. A seed imported from existing results may get its macro inventory
+when SA or Place-MoL first reads it.
+
 ### External Macro Partitions
 
 Set `MACRO_PARTITION_FILE` to bypass TritonPart and import a macro-only text
@@ -272,9 +310,9 @@ file with one `<instance_name> <tier>` row per macro. Physical tier labels are
 2D seed DEF/Verilog; underscores within instance names are significant.
 This input is a two-column text file, not the external algorithm's JSON.
 
-The SA and Place-MoL generators below both write `solutions/sNNNN/macro_partition.txt`
-and retain the three matching 2D seed files under `preparation/results/`.
-These files are ready for the [CC evaluation scripts](cc_script/README.md).
+The SA and Place-MoL generators both write `solutions/sNNNN/macro_partition.txt`
+and reference the shared seed from `candidates.json`. The
+[CC evaluation scripts](cc_script/README.md) resolve this reference.
 
 To run the **Place-MoL min-cut, max-cut and GNN-cut** algorithms on a TaiWei
 2D seed, use [generate_placemol_macro_partitions.py](generate_placemol_macro_partitions.py):
@@ -282,8 +320,7 @@ To run the **Place-MoL min-cut, max-cut and GNN-cut** algorithms on a TaiWei
 ```bash
 source env.sh
 python3 -m pip install -r requirements-placemol.txt matplotlib
-python3 generate_placemol_macro_partitions.py designs/nangate45_3D/ariane133/config2d.mk \
-  --seed-results partition_experiments_sa/nangate45_3D/ariane133/preparation/results
+python3 generate_placemol_macro_partitions.py designs/nangate45_3D/ariane133/config2d.mk
 ```
 
 The default `--method all` exports one solution for each of `min-cut`, `max-cut`
@@ -291,13 +328,12 @@ and `gnn-cut`, in that order. Select one with `--method min-cut`,
 `--method max-cut` or `--method gnn-cut`. `--num-runs N` repeats each selected
 method with seeds `--seed`, `--seed + 1`, and so on. The reference min/max
 initializer is deterministic, so changing its seed can produce duplicate
-partitions; the manifest identifies them. Without `--seed-results`, TaiWei
-builds or reuses the same private synthesis/floorplan/IO seed as the other
-generators. An existing preparation directory can be reused directly:
+partitions; the manifest identifies them. TaiWei uses the case's shared 2D
+synthesis and floorplan seed by default. Use `--preparation-dir` to select a
+different seed store.
 
 ```bash
 python3 generate_placemol_macro_partitions.py designs/nangate45_3D/ariane133/config2d.mk \
-  --preparation-dir partition_experiments_sa/nangate45_3D/ariane133/preparation \
   --method min-cut --no-plot
 ```
 
@@ -329,8 +365,7 @@ confirm the interpreter before running partitions:
 cd /TaiWei-Pin-3D
 source work.codex/placemol_docker_venv/bin/activate
 python -c 'import sys, torch; print(sys.executable); print(torch.__version__)'
-python generate_placemol_macro_partitions.py designs/nangate45_3D/ariane133/config2d.mk \
-  --seed-results partition_experiments_sa/nangate45_3D/ariane133/preparation/results
+python generate_placemol_macro_partitions.py designs/nangate45_3D/ariane133/config2d.mk
 ```
 
 The interpreter should be
@@ -338,21 +373,19 @@ The interpreter should be
 PyTorch. The environment is kept in the mounted repository and remains available
 after exiting the container; reuse it with the same container Python version.
 
-Outputs default to `partition_experiments_placemol/<platform>/<case>/`:
+Outputs default to `partition_experiments/<platform>/<case>/placemol/`.
 
 - `solutions/sNNNN/macro_partition.txt` and `solution.json`, using physical
   labels **0 = upper, 1 = bottom**. Metadata includes method, seed and metrics.
 - `manifest.tsv`, `macro_name_map.tsv` and exporter-compatible `candidates.json`.
 - `metrics.tsv`, recording cut weight, bottom/upper areas, absolute area
   difference, imbalance ratio and whether the requested tolerance was met.
-- `preparation/`, including the matching seed. A shared cache still copies
-  the three CC handoff files into the output's `preparation/results/` directory.
+- `cache/`, including the cached raw OpenDB graph and graph export log.
 - `partition_solutions.png` and `partition_solutions.pdf`, unless `--no-plot`.
 
-Set `CC_INPUT_ROOT` in [cc_script/config.sh](cc_script/config.sh) to
-`"$TAIWEI_BASE/partition_experiments_placemol"` and keep
-`CC_STD_CELL_TIER=bottom` to evaluate these solutions. No 3D evaluation jobs
-are launched by the generator. Reruns replace generated solution files and
+Use `bash cc_script/run.sh <case> 4 --method placemol` with
+`CC_STD_CELL_TIER=bottom` to submit these solutions for 3D evaluation.
+Generator reruns replace generated solution files and
 remove obsolete generated files using the same policy as the SA generator.
 
 The local [Place-MoL port](partition_algorithms/placemol/README.md) preserves
@@ -384,7 +417,7 @@ the supplied reference's algorithm behavior:
   does not replace them with a different balancing algorithm.
 
 The raw OpenDB geometry/pins snapshot is cached as
-`preparation/results/placemol_graph.tsv`, independently of the algorithm and
+`cache/placemol_graph.tsv`, independently of the algorithm and
 graph settings. ODB, exporter and snapshot hashes govern cache reuse.
 [export_placemol_graph.tcl](scripts_openroad/export_placemol_graph.tcl) and the
 small PlaceDB adapter remove the DreamPlace dependency; the external
@@ -399,19 +432,19 @@ python3 generate_sa_macro_partitions.py designs/nangate45_3D/bp_be/config2d.mk
 ```
 
 Its input is the TaiWei **2D design config**, including the RTL/library paths
-already used by the flow. It builds the same private synthesis/floorplan/IO seed
-as Place-MoL, then reads instance areas, macro master types, hierarchy names
+already used by the flow. It builds or reuses the shared synthesis and floorplan seed,
+then reads instance areas, macro master types, hierarchy names
 and signal-net pins from that seed's OpenDB database using
 [export_sa_graph.tcl](scripts_openroad/export_sa_graph.tcl). DreamPlace and its
 PlaceDB are not needed. The partitioning implementation uses the standard library;
 Matplotlib generates the plots. Fresh seed preparation needs the usual Yosys and
 OpenROAD toolchain configured through `env.sh`, `YOSYS_EXE`, and `OPENROAD_EXE`.
 
-The default output is `partition_experiments_sa/<platform>/<case>/`. Use
+The default output is `partition_experiments/<platform>/<case>/sa/`. Use
 `--output-dir` to choose another directory. The output contains
 `solutions/sNNNN/macro_partition.txt` and `solution.json`, plus `manifest.tsv`,
-`macro_name_map.tsv`, and the retained `preparation/` directory.
-`candidates.json` records exact OpenDB macro names and run settings, and
+`macro_name_map.tsv`, and `cache/`.
+`candidates.json` records exact OpenDB macro names, run settings and the seed ID.
 `hierarchy_tree.txt` records the design hierarchy. Each occupied grid cell can
 export multiple solutions with distinct IDs. The manifest's `duplicate_of`
 column identifies duplicate assignments.
@@ -433,7 +466,7 @@ To plot an existing archive without running preparation or SA:
 
 ```bash
 python3 generate_sa_macro_partitions.py --plot-only \
-  partition_experiments_sa/nangate45_3D/ariane133/candidates.json
+  partition_experiments/nangate45_3D/ariane133/sa/candidates.json
 ```
 
 Plots are saved beside the candidate archive; add `--output-dir` to choose
@@ -448,12 +481,10 @@ python3 generate_sa_macro_partitions.py designs/nangate45_3D/bp_be/config2d.mk \
   --seed-results /path/to/2d-seed/results
 ```
 
-The seed is copied into the new preparation directory. `--preparation-dir`
-can instead select a shared preparation cache; the three CC seed inputs are
-still copied to `<output-dir>/preparation/results/`. For CC evaluation, set
-`CC_INPUT_ROOT` in [cc_script/config.sh](cc_script/config.sh) to the SA output
-root (by default `"$TAIWEI_BASE/partition_experiments_sa"`), and keep
-`CC_STD_CELL_TIER=bottom` to match the annealer's cost model.
+The importer stores one copy of each distinct seed in the case's shared
+`preparation/` directory. `--preparation-dir` can override that location.
+Use `bash cc_script/run.sh <case> 4 --method sa` with `CC_STD_CELL_TIER=bottom`
+to match the annealer's cost model during CC evaluation.
 
 The annealer preserves the reference algorithm's behavior:
 
@@ -493,7 +524,7 @@ python3 generate_sa_macro_partitions.py designs/nangate45_3D/ariane133/config2d.
 ```
 
 The valid 2D seed is reused, and the raw OpenDB graph export is cached in
-`preparation/results/sa_graph.tsv`. Changing the random seed, temperature schedule,
+`cache/sa_graph.tsv`. Changing the random seed, temperature schedule,
 grid settings, hierarchy moves or net-pin cutoff does not run synthesis or
 OpenROAD graph export again. The script reads the cached pins and constructs
 in-memory adjacency with the selected cutoff before rerunning SA. Cache metadata
@@ -510,37 +541,34 @@ associations. A separate output can still share preparation:
 
 ```bash
 python3 generate_sa_macro_partitions.py designs/nangate45_3D/ariane133/config2d.mk \
-  --seed 43 --output-dir partition_experiments_sa/seed43/nangate45_3D/ariane133 \
-  --preparation-dir partition_experiments_sa/nangate45_3D/ariane133/preparation
+  --seed 43 --output-dir partition_experiments/nangate45_3D/ariane133/sa_seed43
 ```
 
-Use `--rebuild-seed` after changing RTL or libraries when preparing from a config;
-it also refreshes the graph export. Keep using the same container/repository path
-to reuse the seed cache's design-config identity.
+Use `--rebuild-seed` after changing RTL or libraries when preparing from a config.
+This also refreshes the graph export.
 
 To calculate the two raw costs of an existing partition text file, use
 [calculate_partition_cost.py](calculate_partition_cost.py) with the matching
-preparation directory:
+method directory.
 
 ```bash
 python3 calculate_partition_cost.py \
-  partition_experiments_sa/nangate45_3D/bp_be/solutions/s0002/macro_partition.txt \
-  partition_experiments_sa/nangate45_3D/bp_be/preparation
+  partition_experiments/nangate45_3D/bp_be/sa/solutions/s0002/macro_partition.txt \
+  partition_experiments/nangate45_3D/bp_be/sa
 ```
 
-The second input can also be the preparation's `results/` directory, an OpenDB
+The second input can also be a seed's `results/` directory, an OpenDB
 `.odb` database, or an existing SA/Place-MoL graph TSV file. TSV means
 tab-separated values: the cached graph stores instance dimensions/areas and
 net connections, while the partition text supplies tier assignments. The program
-automatically uses `sa_graph.tsv` or `placemol_graph.tsv` when present. If neither
-exists, it reads `2_2_floorplan_io.odb` through OpenROAD (`OPENROAD_EXE` or `PATH`).
-Intermediate exports and tool logs use a temporary directory. For example, the
-Place-MoL preparation can be passed directly:
+automatically uses the matching graph cache when present. Otherwise it reads
+the pinned `2_2_floorplan_io.odb` through OpenROAD (`OPENROAD_EXE` or `PATH`).
+Intermediate exports and tool logs use a temporary directory.
 
 ```bash
 python3 calculate_partition_cost.py \
-  partition_experiments_placemol/nangate45_3D/bp_fe/solutions/s0000/macro_partition.txt \
-  partition_experiments_placemol/nangate45_3D/bp_fe/preparation
+  partition_experiments/nangate45_3D/bp_fe/placemol/solutions/s0000/macro_partition.txt \
+  partition_experiments/nangate45_3D/bp_fe/placemol
 ```
 
 Output is one line containing only `cut_size area_imbalance`. The BP_FE example

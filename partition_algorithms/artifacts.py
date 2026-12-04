@@ -16,6 +16,7 @@ import tempfile
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+EXPERIMENT_ROOT = REPO_ROOT / "partition_experiments"
 CC_SEED_FILES = ("1_synth.sdc", "2_2_floorplan_io.def", "2_2_floorplan_io.v")
 SEED_FILES = (*CC_SEED_FILES, "2_2_floorplan_io.odb")
 
@@ -53,7 +54,7 @@ def folded_name(name):
     return normalize_name(name).replace("/", "_").replace(".", "_")
 
 
-def read_macro_inventory(path):
+def read_macro_inventory(path, *, allow_empty=False):
     """Read the complete macro catalog exported from a loaded OpenDB design."""
     masters = {}
     with path.open(encoding="utf-8", newline="") as handle:
@@ -68,7 +69,7 @@ def read_macro_inventory(path):
             if name in masters:
                 raise ValueError(f"{path}:{reader.line_num}: duplicate loaded macro {name!r}")
             masters[name] = master
-    if not masters:
+    if not masters and not allow_empty:
         raise ValueError(f"No BLOCK macros found in the loaded 2D seed: {path}")
     return masters
 
@@ -81,7 +82,9 @@ def file_sha256(path):
     return digest.hexdigest()
 
 
-def seed_make_command(config, preparation_dir, variant):
+def seed_make_command(config, preparation_dir, variant, *, results_dir=None):
+    if results_dir is None:
+        results_dir = preparation_dir / "results"
     return [
         "make", "--no-print-directory", "-B", "-j1",
         f"DESIGN_CONFIG={config}", f"FLOW_HOME={REPO_ROOT}",
@@ -89,12 +92,12 @@ def seed_make_command(config, preparation_dir, variant):
         f"OPENROAD_SCRIPTS_DIR={REPO_ROOT / 'scripts_openroad'}", f"UTILS_DIR={REPO_ROOT / 'util'}",
         f"WORK_HOME={preparation_dir}", f"FLOW_VARIANT={variant}", "USE_FLOW=openroad",
         "DESIGN_DIMENSION=2D", "MACRO_PARTITION_FILE=",
-        f"RESULTS_DIR={preparation_dir / 'results'}", f"LOG_DIR={preparation_dir / 'logs'}",
+        f"RESULTS_DIR={results_dir}", f"LOG_DIR={preparation_dir / 'logs'}",
         f"OBJECTS_DIR={preparation_dir / 'objects'}", f"REPORTS_DIR={preparation_dir / 'reports'}",
     ]
 
 
-def prepare_macro_inventory(config, preparation_dir, rebuild_seed=False):
+def prepare_macro_inventory(config, preparation_dir, rebuild_seed=False, *, allow_empty=False):
     """Bootstrap only the 2D front end, isolated from normal result variants."""
     preparation_dir.mkdir(parents=True, exist_ok=True)
     inventory = preparation_dir / "macro_names.tsv"
@@ -118,13 +121,14 @@ def prepare_macro_inventory(config, preparation_dir, rebuild_seed=False):
                 and state.get("inventory_sha256") == file_sha256(inventory)
                 and state.get("seed_sha256") == {path.name: file_sha256(path) for path in required}):
             print(f"[prepare] Reusing 2D seed: {preparation_dir}", flush=True)
-            return read_macro_inventory(inventory)
+            return read_macro_inventory(inventory, allow_empty=allow_empty)
 
         state = {**identity, "status": "preparing"}
         write_if_changed(state_path, json.dumps(state, indent=2) + "\n")
         command = [
             *seed_make_command(config, preparation_dir, "macro_seed"),
             f"MACRO_NAMES_FILE={inventory}",
+            *(["ALLOW_EMPTY_MACRO_NAMES=1"] if allow_empty else []),
             "ord-check-macro-tools", "ord-synth", "ord-preplace", "ord-export-macro-names",
         ]
         log_path = preparation_dir / "prepare.log"
@@ -142,7 +146,7 @@ def prepare_macro_inventory(config, preparation_dir, rebuild_seed=False):
         missing = [str(path) for path in [*required, inventory] if not path.is_file()]
         if missing:
             raise RuntimeError(f"2D preparation did not produce required files: {missing}. Log: {log_path}")
-        masters = read_macro_inventory(inventory)
+        masters = read_macro_inventory(inventory, allow_empty=allow_empty)
         state.update(
             status="complete", macro_count=len(masters),
             inventory_sha256=file_sha256(inventory),
@@ -281,20 +285,130 @@ def preparation_lifecycle_lock(preparation_dir):
         yield
 
 
-def export_cc_seed(preparation_dir, output_dir):
-    """Publish the CC handoff even when the reusable cache is elsewhere."""
-    destination = output_dir / "preparation" / "results"
-    for name in CC_SEED_FILES:
-        source = preparation_dir / "results" / name
-        target = destination / name
-        if source.resolve() == target.resolve():
-            continue
-        destination.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=destination, delete=False) as handle:
-            temporary = Path(handle.name)
-        try:
-            shutil.copy2(source, temporary)
-            os.replace(temporary, target)
-        finally:
-            if temporary.exists():
-                temporary.unlink()
+def experiment_case(config):
+    return EXPERIMENT_ROOT / config.parent.parent.name / config.parent.name
+
+
+def seed_fingerprints(results):
+    paths = [results / name for name in SEED_FILES]
+    missing = [str(path) for path in paths if not path.is_file() or not path.stat().st_size]
+    if missing:
+        raise ValueError(f"Incomplete 2D seed results: {missing}")
+    return {path.name: file_sha256(path) for path in paths}
+
+
+def seed_id_for(hashes):
+    return "seed-" + hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()[:20]
+
+
+def publish_seed(store, stage, config, hashes, source=None):
+    """Publish a complete snapshot and select it for future runs of this design."""
+    seed_id = seed_id_for(hashes)
+    destination = store / seed_id
+    config_hash = file_sha256(config)
+    if destination.exists():
+        if seed_fingerprints(destination / "results") != hashes:
+            raise ValueError(f"Shared seed files differ from their recorded identity: {destination}")
+        if stage is not None:
+            shutil.rmtree(stage)
+    else:
+        state_path = stage / "seed_info.json"
+        state = read_json(state_path) if state_path.is_file() else {}
+        state.update(seed_id=seed_id, status="complete", design_config=str(config),
+                     config_sha256=config_hash, seed_sha256=hashes,
+                     seed_source=str(source) if source is not None else None)
+        write_if_changed(state_path, json.dumps(state, indent=2) + "\n")
+        stage.rename(destination)
+    write_if_changed(store / "current.json", json.dumps({
+        "seed_id": seed_id, "config_sha256": config_hash,
+    }, indent=2) + "\n")
+    return destination
+
+
+def prepare_shared_seed(config, *, store=None, seed_results=None, rebuild=False):
+    """Resolve, import or build a shared seed without overwriting older versions."""
+    store = Path(store).resolve() if store is not None else experiment_case(config) / "preparation"
+    source = Path(seed_results).resolve() if seed_results is not None else None
+    with preparation_lifecycle_lock(store):
+        store.mkdir(parents=True, exist_ok=True)
+        if source is None and not rebuild:
+            current_path = store / "current.json"
+            if current_path.is_file():
+                current = read_json(current_path)
+                if current["config_sha256"] == file_sha256(config):
+                    seed_id = current["seed_id"]
+                    if not re.fullmatch(r"seed-[0-9a-f]{20}", seed_id):
+                        raise ValueError(f"Invalid shared seed ID in {current_path}: {seed_id}")
+                    seed = store / seed_id
+                    hashes = seed_fingerprints(seed / "results")
+                    if seed_id != seed_id_for(hashes) or read_json(seed / "seed_info.json").get("seed_sha256") != hashes:
+                        raise ValueError(f"Shared seed files differ from their recorded hashes: {seed}")
+                    print(f"[prepare] Reusing 2D seed: {seed}", flush=True)
+                    return seed
+            # A directly supplied preparation directory can contain a legacy seed.
+            elif (store / "results").is_dir():
+                source = store / "results"
+
+        if source is not None:
+            hashes = seed_fingerprints(source)
+            if (store / seed_id_for(hashes)).is_dir():
+                return publish_seed(store, None, config, hashes, source)
+            with tempfile.TemporaryDirectory(prefix=".import-", dir=store) as temporary:
+                stage = Path(temporary) / "seed"
+                results = stage / "results"
+                results.mkdir(parents=True)
+                for name in SEED_FILES:
+                    shutil.copy2(source / name, results / name)
+                if seed_fingerprints(results) != hashes:
+                    raise ValueError(f"2D seed changed during import: {source}")
+                return publish_seed(store, stage, config, hashes, source)
+
+        # Keep the tool logs and scratch files when preparation fails.
+        build = Path(tempfile.mkdtemp(prefix=".build-", dir=store))
+        prepare_macro_inventory(config, build, rebuild_seed=True, allow_empty=True)
+        hashes = seed_fingerprints(build / "results")
+        stage = build / "snapshot"
+        (stage / "results").mkdir(parents=True)
+        for name in SEED_FILES:
+            (build / "results" / name).rename(stage / "results" / name)
+        for name in ("seed_info.json", "macro_names.tsv", "logs", "prepare.log"):
+            if (build / name).exists():
+                (build / name).rename(stage / name)
+        seed = publish_seed(store, stage, config, hashes)
+        shutil.rmtree(build)
+        return seed
+
+
+def record_seed_macros(seed, masters):
+    """Check the shared inventory, or record it after the first graph export."""
+    with preparation_lifecycle_lock(seed.parent):
+        inventory = seed / "macro_names.tsv"
+        if inventory.is_file():
+            if read_macro_inventory(inventory, allow_empty=True) != masters:
+                raise ValueError(f"Partition graph macro inventory differs from shared seed {seed}")
+        else:
+            write_if_changed(inventory, tsv_text([["instance_name", "master_name"], *sorted(masters.items())]))
+
+
+def seed_reference(seed, method_dir):
+    return {"seed_id": seed.name, "seed_directory": os.path.relpath(seed, method_dir)}
+
+
+def method_seed(method_dir):
+    """Resolve a generated method's seed, including a legacy private preparation."""
+    sweep = method_dir / "sweep.json"
+    archive = method_dir / "candidates.json"
+    if sweep.is_file():
+        metadata = read_json(sweep)
+    elif archive.is_file():
+        metadata = read_json(archive).get("run", {})
+    else:
+        metadata = {}
+    if "seed_id" not in metadata and "seed_directory" not in metadata:
+        return method_dir / "preparation"
+    if not isinstance(metadata.get("seed_id"), str) or not isinstance(metadata.get("seed_directory"), str):
+        raise ValueError(f"Incomplete seed reference for {method_dir}")
+    seed = (method_dir / metadata["seed_directory"]).resolve()
+    if seed.name != metadata["seed_id"] or read_json(seed / "seed_info.json").get("seed_id") != seed.name:
+        raise ValueError(f"Seed reference does not match the prepared snapshot for {method_dir}")
+    return seed

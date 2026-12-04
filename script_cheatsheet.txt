@@ -1,5 +1,5 @@
 # baseline proxy calculation
-python3 calculate_partition_cost.py partition_experiments_placemol/nangate45_3D/bp_be/solutions/s0000/macro_partition.txt partition_experiments_sa/nangate45_3D/bp_be/preparation/
+python3 calculate_partition_cost.py partition_experiments/nangate45_3D/bp_be/placemol/solutions/s0000/macro_partition.txt partition_experiments/nangate45_3D/bp_be/placemol/
 
 # plot merge with max-cost cap
 # Each baseline takes: CUT_SIZE AREA_IMBALANCE RWL TNS WNS POWER

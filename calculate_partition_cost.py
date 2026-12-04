@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Print cut_size and area_imbalance for a TaiWei macro partition text file.
 
-    python3 calculate_partition_cost.py macro_partition.txt preparation/
+    python3 calculate_partition_cost.py macro_partition.txt partition_experiments/<platform>/<case>/sa/
 
-The second input may also be the results directory, an OpenDB (.odb) file,
-or an existing SA/Place-MoL graph TSV. OpenDB input requires OpenROAD on PATH
-or OPENROAD_EXE. Preparation directories automatically use their existing files.
+The second input may also be a prepared seed or results directory, an OpenDB
+(.odb) file, or an existing SA/Place-MoL graph TSV. OpenDB input requires
+OpenROAD on PATH or OPENROAD_EXE.
 Physical labels are 0 = upper and 1 = bottom; standard cells stay on bottom.
 Uses the SA generator's raw clique-edge cut and absolute area difference (µm²).
 """
@@ -60,6 +60,16 @@ def load_graph(source: Path, net_pin_limit: int) -> sa.Graph:
     if net_pin_limit < 2:
         raise ValueError("net_pin_limit must be at least 2")
     if source.is_dir():
+        archive = source / "candidates.json"
+        metadata = sa.read_cache_metadata(archive).get("run", {})
+        if isinstance(metadata, dict) and metadata.get("seed_id"):
+            seed_db = exporter.method_seed(source) / "results/2_2_floorplan_io.odb"
+            for name in ("sa_graph.tsv", "placemol_graph.tsv"):
+                cache = source / "cache" / name
+                if (cache.is_file() and metadata.get("graph_sha256") == exporter.file_sha256(cache)
+                        and metadata.get("seed_odb_sha256") == exporter.file_sha256(seed_db)):
+                    return load_graph(cache, net_pin_limit)
+            return load_graph(seed_db, net_pin_limit)
         results = source / "results" if (source / "results").is_dir() else source
         for name in ("sa_graph.tsv", "placemol_graph.tsv", "2_2_floorplan_io.odb"):
             if (results / name).is_file():
@@ -108,7 +118,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("partition_file", type=Path,
                         help="Text file with one MACRO_NAME TIER row per macro (0 = upper, 1 = bottom)")
     parser.add_argument("preparation", type=Path,
-                        help="Preparation/results directory, OpenDB (.odb), or SA/Place-MoL graph TSV. "
+                        help="SA/Place-MoL method directory, prepared seed or results directory, "
+                             "OpenDB (.odb), or graph TSV. "
                              "OpenDB input requires OpenROAD.")
     parser.add_argument("--net-pin-limit", type=int, default=10,
                         help="Include nets with fewer than this many pins; match the SA setting (default: 10)")

@@ -34,8 +34,14 @@ setup_environment() {
 }
 
 prepare_design() {
-  export MACRO_PARTITION_FILE="$input_dir/solutions/$solution_id/macro_partition.txt"
-  [[ -s "$MACRO_PARTITION_FILE" ]] || fail "Missing partition: $MACRO_PARTITION_FILE"
+  local partition="$input_dir/solutions/$solution_id/partition.txt"
+  if [[ -s "$partition" ]]; then
+    unset MACRO_PARTITION_FILE
+  else
+    partition="$input_dir/solutions/$solution_id/macro_partition.txt"
+    export MACRO_PARTITION_FILE="$partition"
+  fi
+  [[ -s "$partition" ]] || fail "Missing partition: $partition"
   local seed="$input_dir/preparation/results" file tree
   for file in "${seed_files[@]}"; do
     [[ -s "$seed/$file" ]] || fail "Missing prepared seed: $seed/$file"
@@ -46,7 +52,7 @@ prepare_design() {
   mkdir -p "$(dirname "$result_dir")"
   mkdir "$result_dir"
   for file in "${seed_files[@]}"; do cp -- "$seed/$file" "$result_dir/$file"; done
-  cp -- "$MACRO_PARTITION_FILE" "$result_dir/partition.txt"
+  cp -- "$partition" "$result_dir/partition.txt"
 }
 
 setup_environment
@@ -54,6 +60,6 @@ prepare_design
 export PIN3D_VIEW_IMPL=tcl
 export SKIP_2D_PART=1
 unset START_FROM REUSE_2DPART_FROM_VARIANT
-printf '[cc] solution=%s variant=%s partition=%s\n' "$solution_id" "$variant" "$MACRO_PARTITION_FILE"
+printf '[cc] solution=%s variant=%s partition=%s\n' "$solution_id" "$variant" "$result_dir/partition.txt"
 bash test/openroad/ORD_3D_NEW_FLOW.sh "$platform" "$variant" openroad "$design"
 [[ -s "$report_dir/openroad_eval.json" ]] || fail 'Flow returned without its final OpenROAD metrics JSON.'

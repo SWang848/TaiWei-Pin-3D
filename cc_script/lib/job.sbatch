@@ -6,7 +6,7 @@
 
 set -euo pipefail
 fail() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
-[[ $# == 5 ]] || fail 'Submit using bash cc_script/run.sh CASE PARALLEL_JOBS.'
+[[ $# == 5 || $# == 8 ]] || fail 'Submit using bash cc_script/run.sh CASE PARALLEL_JOBS.'
 platform="$1"; design="$2"; run_directory="$3"; tier="$4"; iterations="$5"
 [[ "$platform" =~ ^[A-Za-z0-9_-]+$ && "$design" =~ ^[A-Za-z0-9_-]+$ ]] || fail 'Invalid platform or case.'
 : "${TAIWEI_BASE:?Submit using cc_script/run.sh.}"
@@ -20,8 +20,16 @@ platform="$1"; design="$2"; run_directory="$3"; tier="$4"; iterations="$5"
 : "${SLURM_ARRAY_JOB_ID:?Missing array job ID.}"
 
 code_root="$(realpath -e "$TAIWEI_BASE")"
-input_root="$(realpath -e "${CC_INPUT_ROOT:-$code_root/partition_experiments_sa}")"
-input_dir="$input_root/$platform/$design"
+if [[ $# == 8 ]]; then
+  input_dir="$6"; seed_dir="$7"; partition_name="$8"
+else
+  # Arrays submitted before the layout change carry only the case name.
+  input_root="$(realpath -e "${CC_INPUT_ROOT:-$code_root/partition_experiments_sa}")"
+  input_dir="$input_root/$platform/$design"
+  seed_dir="$input_dir/preparation/results"
+  partition_name=macro_partition.txt
+fi
+[[ "$partition_name" == macro_partition.txt || "$partition_name" == partition.txt ]] || fail 'Invalid partition filename.'
 output_root="$(realpath -e "$CC_OUTPUT_ROOT")"
 run_dir="$(realpath -e -- "$run_directory")"
 [[ "$(dirname "$run_dir")" == "$output_root" ]] || fail 'Run directory is outside CC_OUTPUT_ROOT.'
@@ -55,13 +63,13 @@ stage_runtime() {
 stage_inputs() {
   local seed_file source
   for seed_file in 1_synth.sdc 2_2_floorplan_io.def 2_2_floorplan_io.v; do
-    source="$input_dir/preparation/results/$seed_file"
+    source="$seed_dir/$seed_file"
     [[ -s "$source" ]] || fail "Missing prepared seed: $source"
     cp -- "$source" "$local_inputs/preparation/results/$seed_file"
   done
-  source="$input_dir/solutions/$solution_id/macro_partition.txt"
+  source="$input_dir/solutions/$solution_id/$partition_name"
   [[ -s "$source" ]] || fail "Missing partition: $source"
-  cp -- "$source" "$local_inputs/solutions/$solution_id/macro_partition.txt"
+  cp -- "$source" "$local_inputs/solutions/$solution_id/$partition_name"
 }
 
 run_container() {

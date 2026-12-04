@@ -149,15 +149,22 @@ class FreshDesignPreparationTests(unittest.TestCase):
             generator.prepare_macro_inventory(self.config, self.preparation)
         self.assertEqual(len(self.commands), 1)
 
-    def test_shared_preparation_publishes_cc_seed_to_case(self):
+    def test_shared_preparation_preserves_previously_pinned_seed(self):
         with mock.patch.object(generator.subprocess, "run", side_effect=self.successful_make):
             generator.prepare_macro_inventory(self.config, self.preparation)
-        output = self.repo / "export"
-        generator.export_cc_seed(self.preparation, output)
-        destination = output / "preparation/results"
-        self.assertEqual({path.name for path in destination.iterdir()}, set(generator.CC_SEED_FILES))
-        for name in generator.CC_SEED_FILES:
-            self.assertEqual((destination / name).read_bytes(), (self.preparation / "results" / name).read_bytes())
+        store = self.case / "shared"
+        source = self.preparation / "results"
+        first = generator.prepare_shared_seed(self.config, store=store, seed_results=source)
+        output = self.case / "triton"
+        output.mkdir()
+        (output / "sweep.json").write_text(json.dumps(generator.seed_reference(first, output)))
+        original = (first / "results/1_synth.sdc").read_bytes()
+        (source / "1_synth.sdc").write_text("updated\n")
+        second = generator.prepare_shared_seed(self.config, store=store, seed_results=source)
+        self.assertNotEqual(first, second)
+        self.assertEqual(generator.prepare_shared_seed(self.config, store=store), second)
+        self.assertEqual(generator.method_seed(output), first)
+        self.assertEqual((first / "results/1_synth.sdc").read_bytes(), original)
 
     def test_lifecycle_lock_remains_effective_after_preparation_is_deleted(self):
         preparation = self.case / "preparation"

@@ -221,9 +221,10 @@ class FlowIntegrationTests(unittest.TestCase):
         environment.start()
         self.addCleanup(environment.stop)
         self.output = self.root / "out"
+        self.store = self.root / "preparation"
 
     def generate(self, **options):
-        settings = dict(seed_results=self.seed, T_max=2.0, T_min=0.5,
+        settings = dict(seed_results=self.seed, preparation_dir=self.store, T_max=2.0, T_min=0.5,
                         gamma=0.5, steps_per_T=10, grid_size=3, grid_cell_capacity=2, make_plots=False)
         settings.update(options)
         return sa.generate(self.config, self.output, **settings)
@@ -241,12 +242,14 @@ class FlowIntegrationTests(unittest.TestCase):
     def test_new_cli_exports_same_files_as_existing_generator(self):
         command = [sys.executable, str(REPO / "generate_sa_macro_partitions.py"), str(self.config),
                    "--seed-results", str(self.seed), "--output-dir", str(self.output),
+                   "--preparation-dir", str(self.store),
                    "--grid-size", "3", "--grid-cell-capacity", "2", "--t-max", "2", "--t-min", "0.5",
                    "--gamma", "0.5", "--steps-per-temperature", "10", "--no-plot"]
         result = subprocess.run(command, text=True, capture_output=True, check=False, cwd=self.root)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Generated", result.stdout)
-        masters = exporter.read_macro_inventory(self.output / "preparation/macro_names.tsv")
+        seed = exporter.method_seed(self.output)
+        masters = exporter.read_macro_inventory(seed / "macro_names.tsv")
         expected, count = exporter.prepare_files(self.output / "candidates.json", {}, masters)
         for relative, text in expected.items():
             self.assertEqual((self.output / relative).read_text(), text)
@@ -262,33 +265,35 @@ class FlowIntegrationTests(unittest.TestCase):
             ids = {"top/group/a": 0, "top/group/b": 1, "top/other/c": 2}
             self.assertEqual(record["cost"], list(naive_metrics([[ids[name] for name in group] for group in record["solution"]])[:2]))
         for name in sa.SEED_FILES:
-            self.assertEqual((self.output / "preparation/results" / name).read_bytes(), (self.seed / name).read_bytes())
-        state = json.loads((self.output / "preparation/seed_info.json").read_text())
+            self.assertEqual((seed / "results" / name).read_bytes(), (self.seed / name).read_bytes())
+        state = json.loads((seed / "seed_info.json").read_text())
         self.assertEqual(state["status"], "complete")
-        self.assertTrue((self.output / "preparation/logs/sa_graph.log").is_file())
+        self.assertTrue((self.output / "cache/sa_graph.log").is_file())
 
     def test_fresh_config_uses_existing_taiwei_preparation(self):
-        def prepare(config, preparation, rebuild):
+        def prepare(config, preparation, rebuild_seed, *, allow_empty):
             self.assertEqual(config, self.config)
-            self.assertFalse(rebuild)
-            sa.import_seed_results(self.seed, preparation)
-            return {"top/group/a": "ram_a", "top/group/b": "ram_b", "top/other/c": "ram_c"}
+            self.assertTrue(rebuild_seed)
+            self.assertTrue(allow_empty)
+            shutil.copytree(self.seed, preparation / "results")
 
         with mock.patch.object(exporter, "prepare_macro_inventory", side_effect=prepare) as preparation:
-            count, directory = sa.generate(self.config, self.output, T_max=2, T_min=0.5,
-                                           gamma=0.5, steps_per_T=5, make_plots=False)
+            count, directory = self.generate(seed_results=None)
         preparation.assert_called_once()
         self.assertGreater(count, 0)
         self.assertEqual(directory, self.output)
 
-    def test_custom_preparation_exports_cc_handoff_into_output(self):
+    def test_custom_preparation_is_referenced_in_the_archive(self):
         self.generate(preparation_dir=self.root / "cache")
+        seed = exporter.method_seed(self.output)
+        self.assertEqual(seed.parent, self.root / "cache")
         for name in exporter.CC_SEED_FILES:
-            self.assertEqual((self.output / "preparation/results" / name).read_bytes(), (self.seed / name).read_bytes())
-        self.assertTrue((self.root / "cache/results/sa_graph.tsv").is_file())
+            self.assertEqual((seed / "results" / name).read_bytes(), (self.seed / name).read_bytes())
+        self.assertTrue((self.output / "cache/sa_graph.tsv").is_file())
+        self.assertFalse((self.output / "preparation").exists())
 
     def test_generated_output_is_accepted_by_cc_submission_dry_run(self):
-        self.output = self.root / "sa-inputs/platform/case"
+        self.output = self.root / "sa-inputs/platform/case/sa"
         count, _ = self.generate()
         scratch = self.root / "scratch"
         environment = {
@@ -317,7 +322,7 @@ class FlowIntegrationTests(unittest.TestCase):
     def test_new_parameters_replace_partitions_and_remove_only_stale_generated_files(self):
         count, _ = self.generate()
         self.assertGreater(count, 1)
-        preparation = self.output / "preparation"
+        preparation = exporter.method_seed(self.output)
         before = {path.relative_to(preparation): (path.read_bytes(), path.stat().st_mtime_ns)
                   for path in preparation.rglob("*") if path.is_file()}
         stale = self.output / "solutions" / f"s{count - 1:04d}"
@@ -348,7 +353,7 @@ class FlowIntegrationTests(unittest.TestCase):
 
     def test_every_annealing_mode_and_graph_cutoff_reuses_raw_graph(self):
         self.generate()
-        graph_path = self.output / "preparation/results/sa_graph.tsv"
+        graph_path = self.output / "cache/sa_graph.tsv"
         before = (graph_path.read_bytes(), graph_path.stat().st_mtime_ns)
         with mock.patch.object(sa, "export_graph") as export_graph:
             self.generate(net_pin_limit=9, hierarchy_aware_move=False,
@@ -364,9 +369,9 @@ class FlowIntegrationTests(unittest.TestCase):
 
     def test_legacy_graph_is_adopted_using_existing_archive_hashes(self):
         self.generate()
-        state = self.output / "preparation/results/sa_graph_info.json"
+        state = self.output / "cache/sa_graph_info.json"
         state.unlink()
-        graph = self.output / "preparation/results/sa_graph.tsv"
+        graph = self.output / "cache/sa_graph.tsv"
         before = (graph.read_bytes(), graph.stat().st_mtime_ns)
         with mock.patch.object(sa, "export_graph") as export_graph:
             self.generate(seed=900)
@@ -376,7 +381,7 @@ class FlowIntegrationTests(unittest.TestCase):
 
     def test_modified_graph_is_exported_again_before_replacing_partitions(self):
         self.generate()
-        graph = self.output / "preparation/results/sa_graph.tsv"
+        graph = self.output / "cache/sa_graph.tsv"
         original = graph.read_text()
         graph.write_text(original + "damaged graph\n")
         with mock.patch.object(sa, "export_graph", wraps=sa.export_graph) as export_graph:
@@ -386,9 +391,9 @@ class FlowIntegrationTests(unittest.TestCase):
 
     def test_changed_seed_and_exporter_invalidate_graph_cache(self):
         self.generate()
-        seed_db = self.output / "preparation/results/2_2_floorplan_io.odb"
-        graph = self.output / "preparation/results/sa_graph.tsv"
-        log = self.output / "preparation/logs/sa_graph.log"
+        seed_db = self.seed / "2_2_floorplan_io.odb"
+        graph = self.output / "cache/sa_graph.tsv"
+        log = self.output / "cache/sa_graph.log"
         seed_db.write_text("updated fixture seed\n")
         with mock.patch.object(sa, "export_graph", wraps=sa.export_graph) as export_graph:
             sa.load_or_export_graph(seed_db, graph, log)
@@ -402,17 +407,17 @@ class FlowIntegrationTests(unittest.TestCase):
                 sa.load_or_export_graph(seed_db, graph, log)
                 export_graph.assert_called_once()
 
-    def test_new_output_directory_can_share_preparation_and_graph(self):
+    def test_new_output_directory_reuses_seed_with_its_own_graph(self):
         self.generate()
         original_output = self.output
         archive = (original_output / "candidates.json").read_bytes()
         self.output = self.root / "new-output"
-        with mock.patch.object(sa, "export_graph") as export_graph:
-            self.generate(seed=900, preparation_dir=original_output / "preparation")
-            export_graph.assert_not_called()
+        with mock.patch.object(sa, "export_graph", wraps=sa.export_graph) as export_graph:
+            self.generate(seed=900, seed_results=None)
+            export_graph.assert_called_once()
         self.assertEqual((original_output / "candidates.json").read_bytes(), archive)
-        for name in exporter.CC_SEED_FILES:
-            self.assertEqual((self.output / "preparation/results" / name).read_bytes(), (self.seed / name).read_bytes())
+        self.assertEqual(exporter.method_seed(self.output), exporter.method_seed(original_output))
+        self.assertTrue((self.output / "cache/sa_graph.tsv").is_file())
 
     def test_invalid_new_archive_preserves_the_previous_partition_outputs(self):
         self.generate()
@@ -435,7 +440,7 @@ class FlowIntegrationTests(unittest.TestCase):
                 return real_run(command, **kwargs)
             values = dict(arg.split("=", 1) for arg in command if "=" in arg)
             preparation = Path(values["WORK_HOME"])
-            sa.import_seed_results(self.seed, preparation)
+            shutil.copytree(self.seed, preparation / "results")
             Path(values["MACRO_NAMES_FILE"]).write_text(
                 "instance_name\tmaster_name\ntop/group/a\tram_a\ntop/group/b\tram_b\ntop/other/c\tram_c\n"
             )
@@ -456,9 +461,9 @@ class FlowIntegrationTests(unittest.TestCase):
         self.assertFalse((self.output / "solutions").exists())
 
     def test_graph_failure_retains_previous_graph_and_does_not_export_solutions(self):
-        preparation = self.output / "preparation"
-        (preparation / "results").mkdir(parents=True)
-        graph_path = preparation / "results/sa_graph.tsv"
+        cache = self.output / "cache"
+        cache.mkdir(parents=True)
+        graph_path = cache / "sa_graph.tsv"
         graph_path.write_text("old graph\n")
         self.openroad.write_text("#!/bin/sh\necho export-failed\nexit 4\n")
         with self.assertRaisesRegex(RuntimeError, "export-failed"):

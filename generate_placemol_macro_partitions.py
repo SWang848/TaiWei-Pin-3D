@@ -5,7 +5,7 @@
 
 Reuse an existing preparation with --preparation-dir or import its results with
 --seed-results. Exports the same solutions/, manifest.tsv, macro_name_map.tsv
-and preparation/results/ CC handoff as generate_sa_macro_partitions.py, plus
+and a shared 2D seed reference for CC evaluation, plus
 the reference metrics and optional cut/imbalance plots. No 3D jobs are launched.
 """
 
@@ -186,37 +186,18 @@ def generate(design_config, output_dir=None, *, preparation_dir=None, seed_resul
     if make_plots:
         sa_flow.plotting_module()
     output_dir = (Path(output_dir).resolve() if output_dir is not None else
-                  REPO_ROOT / "partition_experiments_placemol" / config.parent.parent.name / config.parent.name)
-    preparation_dir = Path(preparation_dir).resolve() if preparation_dir is not None else output_dir / "preparation"
-    with exporter.preparation_lifecycle_lock(preparation_dir):
-        if seed_results is None:
-            masters = exporter.prepare_macro_inventory(config, preparation_dir, rebuild_seed)
-        else:
-            sa_flow.import_seed_results(Path(seed_results).resolve(), preparation_dir)
-            masters = None
-        graph_path = preparation_dir / "results/placemol_graph.tsv"
+                  exporter.experiment_case(config) / "placemol")
+    prepared = exporter.prepare_shared_seed(config, store=preparation_dir, seed_results=seed_results, rebuild=rebuild_seed)
+    seed_db = prepared / "results/2_2_floorplan_io.odb"
+    with exporter.preparation_lifecycle_lock(output_dir):
+        graph_path = output_dir / "cache/placemol_graph.tsv"
         instances, nets = load_or_export_snapshot(
-            preparation_dir / "results/2_2_floorplan_io.odb", graph_path,
-            preparation_dir / "logs/placemol_graph.log", rebuild_seed,
+            seed_db, graph_path, output_dir / "cache/placemol_graph.log", rebuild_seed,
         )
-        graph_masters = {node.name: node.master for node in instances if node.kind == "macro"}
-        if masters is not None and masters != graph_masters:
-            raise ValueError("Place-MoL graph macro inventory differs from the prepared 2D seed")
-        masters = graph_masters
+        masters = {node.name: node.master for node in instances if node.kind == "macro"}
+        exporter.record_seed_macros(prepared, masters)
         if "gnn-cut" in methods and len(masters) < 2:
             raise ValueError("GNN-cut KMeans requires at least two macros")
-        if seed_results is not None:
-            inventory = preparation_dir / "macro_names.tsv"
-            exporter.write_if_changed(inventory, exporter.tsv_text([
-                ["instance_name", "master_name"], *sorted(masters.items()),
-            ]))
-            state = {"status": "complete", "design_config": str(config),
-                     "config_sha256": exporter.file_sha256(config), "macro_count": len(masters),
-                     "inventory_sha256": exporter.file_sha256(inventory),
-                     "seed_sha256": {name: exporter.file_sha256(preparation_dir / "results" / name)
-                                     for name in sa_flow.SEED_FILES},
-                     "seed_source": str(Path(seed_results).resolve())}
-            exporter.write_if_changed(preparation_dir / "seed_info.json", json.dumps(state, indent=2) + "\n")
         problem = make_problem_instance(instances, nets, scale_factor=scale_factor, top_k_ratio=top_k_ratio, k_hop=k_hop)
         graph = GraphBuilder(problem)
         LOG.info("Loaded %d macros + merged cell node; %d edges", graph.n_macros, len(graph.edges))
@@ -227,7 +208,7 @@ def generate(design_config, output_dir=None, *, preparation_dir=None, seed_resul
             "run": {"algorithm": "Open3DBench Place-MoL reference partition algorithms",
                     "design_config": str(config), "methods": list(methods), "seed": seed, "num_runs": num_runs,
                     "graph_sha256": exporter.file_sha256(graph_path),
-                    "seed_odb_sha256": exporter.file_sha256(preparation_dir / "results/2_2_floorplan_io.odb"),
+                    "seed_odb_sha256": exporter.file_sha256(seed_db), **exporter.seed_reference(prepared, output_dir),
                     "standard_cell_tier": "bottom", "area_unit": "um^2",
                     "cost_fields": ["cut_weight", "area_diff"], "cut_metric": "macro-to-macro edge weights only",
                     "scale_factor": scale_factor, "top_k_ratio": top_k_ratio, "k_hop": k_hop,
@@ -252,7 +233,6 @@ def generate(design_config, output_dir=None, *, preparation_dir=None, seed_resul
                                 *[record["metrics"][column] for column in metric_columns]])
         files["metrics.tsv"] = exporter.tsv_text(metric_rows)
         files["candidates.json"] = text
-        exporter.export_cc_seed(preparation_dir, output_dir)
         sa_flow.replace_partition_outputs(output_dir, files)
         if make_plots:
             sa_flow.plot_partition_solutions(output_dir / "candidates.json", output_dir)
@@ -263,8 +243,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("design_config", type=Path, help="TaiWei 2D config (config2d.mk)")
     parser.add_argument("--method", choices=(*METHODS, "all"), default="all")
-    parser.add_argument("--output-dir", type=Path, help="Default: partition_experiments_placemol/<platform>/<case>")
-    parser.add_argument("--preparation-dir", type=Path, help="Reuse a TaiWei 2D preparation directory")
+    parser.add_argument("--output-dir", type=Path, help="Default: partition_experiments/<platform>/<case>/placemol")
+    parser.add_argument("--preparation-dir", type=Path, help="Override the shared 2D preparation directory")
     parser.add_argument("--seed-results", type=Path, help="Import matching 2D results (SDC, DEF, Verilog and ODB)")
     parser.add_argument("--rebuild-seed", action="store_true")
     parser.add_argument("--no-plot", action="store_true", help="Skip PNG/PDF plots; Matplotlib is optional")
@@ -300,7 +280,7 @@ def main(argv=None):
     except (OSError, ValueError, RuntimeError) as error:
         parser.exit(2, f"error: {error}\n")
     print(f"Generated {count} solution folders under {directory / 'solutions'}")
-    print(f"2D seed inputs for CC evaluation: {directory / 'preparation/results'}")
+    print(f"2D seed inputs for CC evaluation: {exporter.method_seed(directory) / 'results'}")
     print("Costs: [reference macro-only cut weight, absolute area difference in um^2].")
     print("Physical tier labels: 0 = upper; 1 = bottom. Keep STD_CELL_TIER=bottom.")
     return 0

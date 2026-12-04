@@ -11,8 +11,10 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from partition_algorithms.artifacts import CC_SEED_FILES, method_seed
 
-SEED_FILES = ("1_synth.sdc", "2_2_floorplan_io.def", "2_2_floorplan_io.v")
+PARTITION_FILES = {"sa": "macro_partition.txt", "placemol": "macro_partition.txt", "triton": "partition.txt"}
 
 
 def positive_int(value):
@@ -22,17 +24,17 @@ def positive_int(value):
     return number
 
 
-def read_prepared_inputs(input_dir, limit):
+def read_prepared_inputs(input_dir, seed_dir, partition_name, limit):
     """Validate the shared seed and select the existing solution IDs."""
-    for name in SEED_FILES:
-        path = input_dir / "preparation/results" / name
+    for name in CC_SEED_FILES:
+        path = seed_dir / name
         if not path.is_file() or path.stat().st_size == 0:
             raise FileNotFoundError(
-                f"Missing prepared seed: {path}. Prepare the case with generate_sa_macro_partitions.py "
-                "or generate_placemol_macro_partitions.py."
+                f"Missing prepared seed: {path}. Prepare the case with generate_sa_macro_partitions.py, "
+                "generate_placemol_macro_partitions.py, or generate_tritonpart_partitions.py."
             )
 
-    partitions = sorted((input_dir / "solutions").glob("s[0-9]*/macro_partition.txt"))
+    partitions = sorted((input_dir / "solutions").glob(f"s[0-9]*/{partition_name}"))
     if limit is not None:
         partitions = partitions[:limit]
     if not partitions:
@@ -65,7 +67,8 @@ def create_run(output_root, solutions):
     return run_dir
 
 
-def build_submission(repo, run_dir, platform, case, parallel, count, resources, tier, iterations, account):
+def build_submission(repo, run_dir, platform, case, parallel, count, resources, tier, iterations, account,
+                     input_dir, seed_dir, partition_name):
     command = [
         "sbatch", "--parsable", "--export=ALL", "--nodes=1", "--ntasks=1",
         f"--cpus-per-task={resources['cpus_per_task']}", f"--mem={resources['memory']}",
@@ -76,7 +79,7 @@ def build_submission(repo, run_dir, platform, case, parallel, count, resources, 
     if account:
         command.append(f"--account={account}")
     command += [str(repo / "cc_script/lib/job.sbatch"), platform, case, str(run_dir),
-                tier, str(iterations)]
+                tier, str(iterations), str(input_dir), str(seed_dir), partition_name]
     return command
 
 
@@ -98,11 +101,12 @@ def main():
     parser.add_argument("--limit", type=positive_int,
                         help="run at most this many partitions, in solution-ID order")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--method", choices=PARTITION_FILES, default="sa", help="Partition method (default sa)")
     args = parser.parse_args()
     env = os.environ
 
     repo = Path(env["TAIWEI_BASE"]).resolve()
-    input_root = Path(env.get("CC_INPUT_ROOT", repo / "partition_experiments_sa")).resolve()
+    input_root = Path(env.get("CC_INPUT_ROOT", repo / "partition_experiments")).resolve()
     scratch = Path(env["SCRATCH"]).resolve()
     output_root = Path(env["CC_OUTPUT_ROOT"]).resolve()
     if not output_root.is_relative_to(scratch) or output_root == scratch:
@@ -119,8 +123,13 @@ def main():
     if not resources["memory"] or not resources["time"]:
         raise ValueError("CC_MEMORY and CC_TIME must be set")
 
-    input_dir = input_root / platform / args.case
-    solutions = read_prepared_inputs(input_dir, args.limit)
+    case_dir = input_root / platform / args.case
+    input_dir = case_dir / args.method
+    if not input_dir.is_dir() and (case_dir / "solutions").is_dir():
+        input_dir = case_dir  # Older roots hold one method directly under each case.
+    seed_dir = method_seed(input_dir) / "results"
+    partition_name = PARTITION_FILES[args.method]
+    solutions = read_prepared_inputs(input_dir, seed_dir, partition_name, args.limit)
     run_dir = output_root / "RUN_ID"
     if not args.dry_run:
         runtime_paths = (Path(env["CC_IMAGE"]), Path(env["ORFS_BASE"]) / "tools/install",
@@ -132,11 +141,12 @@ def main():
 
     command = build_submission(repo, run_dir, platform, args.case, args.parallel,
                                len(solutions), resources, tier, iterations,
-                               env.get("CC_ACCOUNT", "").strip())
+                               env.get("CC_ACCOUNT", "").strip(), input_dir, seed_dir, partition_name)
     print(f"Prepared solutions: {len(solutions)}; maximum concurrent candidates: {args.parallel}")
     if args.limit is not None:
         print("Selected solutions: " + ", ".join(item["solution_id"] for item in solutions))
     print(f"Input directory: {input_dir}")
+    print(f"Seed directory: {seed_dir}")
     print(f"Run directory: {run_dir}")
     if args.dry_run:
         print(shlex.join(command))
@@ -146,6 +156,7 @@ def main():
     if not job_id.isdigit():
         raise ValueError(f"Unexpected Slurm job ID: {job_id!r}")
     metadata = {"input_directory": str(input_dir), "platform": platform, "case": args.case,
+                "method": args.method, "seed_results_directory": str(seed_dir),
                 "max_parallel": args.parallel, "solutions": solutions,
                 "jobs": {"array": job_id}, "working_storage": "SLURM_TMPDIR",
                 "layout_version": 3, "input_mode": "direct-copy",

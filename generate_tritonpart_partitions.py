@@ -9,15 +9,13 @@ from itertools import product
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 
-from partition_algorithms.artifacts import REPO_ROOT, SEED_FILES, file_sha256, seed_make_command, tsv_text
+from partition_algorithms import artifacts
+from partition_algorithms.artifacts import REPO_ROOT, seed_make_command, tsv_text
 
 
-OUTPUT_ROOT = REPO_ROOT / "partition_experiments_triton"
-SA_OUTPUT_ROOT = REPO_ROOT / "partition_experiments_sa"
 TIMING_PROFILES = {
     "P0_mincut": ("false", None, None, None),
     "P1_default": ("true", 1.0, 1.0, 1.0),
@@ -32,29 +30,6 @@ PLAN_FIELDS = (
     "base_balance_0", "base_balance_1", "seed", "timing_aware", *TIMING_WEIGHT_FIELDS,
 )
 AREA_RATIO_TOLERANCE = 1e-6  # Allow roundoff at a balance limit.
-
-
-def missing_seed_files(seed_dir):
-    paths = (seed_dir / name for name in SEED_FILES)
-    return [path.name for path in paths if not path.is_file() or path.stat().st_size == 0]
-
-
-def find_sa_seed(config):
-    platform, case = config.parent.parent.name, config.parent.name
-    if config != REPO_ROOT / "designs" / platform / case / "config2d.mk":
-        return None
-    preparation = SA_OUTPUT_ROOT / platform / case / "preparation"
-    try:
-        state = json.loads((preparation / "seed_info.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    results = preparation / "results"
-    if (isinstance(state, dict) and state.get("status") == "complete"
-            and state.get("config_sha256") == file_sha256(config) and not missing_seed_files(results)):
-        hashes = state.get("seed_sha256")
-        if isinstance(hashes, dict) and all(name in hashes for name in SEED_FILES):
-            return results, {name: hashes[name] for name in SEED_FILES}
-    return None
 
 
 def sweep_points(profiles, balances, seeds):
@@ -160,43 +135,20 @@ def write_solution_metadata(stage, points):
     }
 
 
-def generate(config, points, *, output_dir=None, seed_results=None, fresh_seed=False):
+def generate(config, points, *, output_dir=None, preparation_dir=None, seed_results=None, fresh_seed=False):
     config = config.resolve()
     if not config.is_file():
         raise ValueError(f"2D design config not found: {config}")
-    seed_source = seed_results.resolve() if seed_results is not None else None
-    cached_seed = find_sa_seed(config) if seed_source is None and not fresh_seed else None
-    expected_seed_hashes = None
-    if cached_seed is not None:
-        seed_source, expected_seed_hashes = cached_seed
-    if seed_source is not None:
-        missing = missing_seed_files(seed_source)
-        if missing:
-            raise ValueError(f"Incomplete 2D seed at {seed_source}. Missing or empty files: {', '.join(missing)}")
-
-    platform, case = config.parent.parent.name, config.parent.name
-    destination = output_dir.resolve() if output_dir is not None else OUTPUT_ROOT / platform / case
+    destination = output_dir.resolve() if output_dir is not None else artifacts.experiment_case(config) / "triton"
     if destination.exists():
         raise ValueError(f"Output directory already exists: {destination}. Choose a new path with --output-dir.")
+    prepared = artifacts.prepare_shared_seed(config, store=preparation_dir, seed_results=seed_results, rebuild=fresh_seed)
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".tritonpart-", dir=destination.parent) as temporary:
         stage = Path(temporary) / "sweep"
         stage.mkdir()
-        preparation = stage / "preparation"
-        results = preparation / "results"
-        command = seed_make_command(config, preparation, "tritonpart_sweep")
-        if seed_source is None:
-            print("Preparing a fresh 2D seed", flush=True)
-            command.extend(("ord-check-macro-tools", "ord-synth", "ord-preplace"))
-        else:
-            print(f"Reusing 2D seed from {seed_source}", flush=True)
-            results.mkdir(parents=True)
-            for name in SEED_FILES:
-                shutil.copy2(seed_source / name, results / name)
-            if expected_seed_hashes is not None:
-                copied_hashes = {name: file_sha256(results / name) for name in SEED_FILES}
-                if copied_hashes != expected_seed_hashes:
-                    raise RuntimeError(f"Prepared SA seed differs from its recorded hashes at {seed_source}")
+        command = seed_make_command(config, Path(temporary) / "openroad", "tritonpart_sweep",
+                                    results_dir=prepared / "results")
         command.append("ord-tritonpart-sweep")
         (stage / "plan.tsv").write_text(tsv_text([PLAN_FIELDS, *points]), encoding="utf-8")
         log_path = stage / "sweep.log"
@@ -211,14 +163,11 @@ def generate(config, points, *, output_dir=None, seed_results=None, fresh_seed=F
                 tail = "".join(deque(log, maxlen=25)).rstrip()
             raise RuntimeError(f"TritonPart sweep failed (make exit {result.returncode}).\n{tail}")
 
-        missing = missing_seed_files(results)
-        if missing:
-            raise RuntimeError(f"TritonPart preparation did not produce: {', '.join(missing)}")
         counts = write_solution_metadata(stage, points)
         (stage / "sweep.json").write_text(json.dumps({
             "algorithm": "TritonPart",
             "design_config": str(config),
-            "seed_source": str(seed_source) if seed_source is not None else None,
+            **artifacts.seed_reference(prepared, destination),
             "tritonpart_cluster_count": 2,
             **counts,
         }, indent=2) + "\n", encoding="utf-8")
@@ -237,10 +186,11 @@ def main(argv=None):
     timing.add_argument("--timing-aware", nargs="+", choices=("true", "false"),
                         help="Shortcut for P1_default (true) or P0_mincut (false)")
     parser.add_argument("--output-dir", type=Path,
-                        help="Destination for this sweep (default partition_experiments_triton/<platform>/<case>)")
+                        help="Destination for this sweep (default partition_experiments/<platform>/<case>/triton)")
+    parser.add_argument("--preparation-dir", type=Path, help="Override the shared 2D preparation directory")
     seed = parser.add_mutually_exclusive_group()
     seed.add_argument("--seed-results", type=Path, help="Use the 2D seed in this results directory")
-    seed.add_argument("--fresh-seed", action="store_true", help="Build a seed even if one is available from SA")
+    seed.add_argument("--fresh-seed", action="store_true", help="Build a new shared seed from the design config")
     args = parser.parse_args(argv)
     if any(not 0 <= value <= 100 for value in args.balance_constraints):
         parser.error("--balance-constraints requires values between 0 and 100")
@@ -253,7 +203,7 @@ def main(argv=None):
     points = sweep_points(profiles, args.balance_constraints, args.seeds)
     try:
         output, counts = generate(args.design_config, points, output_dir=args.output_dir,
-                                  seed_results=args.seed_results, fresh_seed=args.fresh_seed)
+                                  preparation_dir=args.preparation_dir, seed_results=args.seed_results, fresh_seed=args.fresh_seed)
     except (OSError, RuntimeError, ValueError) as error:
         parser.exit(1, f"error: {error}\n")
     print(f"Saved {counts['run_count']} runs to {output}")
