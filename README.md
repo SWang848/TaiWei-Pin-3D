@@ -245,10 +245,10 @@ to rebuild it. Reused ODB files require a compatible OpenROAD build.
 The default sweep directory is `partition_experiments/<platform>/<case>/triton/`.
 Choose a new directory with `--output-dir` to keep another sweep for the same
 case. The sweep records the seed ID and its relative path in `sweep.json`.
-It stores every raw assignment and its metadata under
-`runs/<configuration_id>/`. The `manifest.tsv` records all runs with their
-settings, cut-net count, realized cluster areas, TritonPart wall time, and
-retention status. Cut counts use TaiWei's baseline pin-side evaluation policy.
+The `manifest.tsv` records all runs with their settings, cut-net count,
+realized cluster areas, TritonPart wall time, and retention status. Retained
+rows link to the assignment and metadata under `solutions/sNNNN/`. Cut counts
+use TaiWei's baseline pin-side evaluation policy.
 
 Point DOPP at the `triton/` directory, which contains the assignments and metadata
 in `solutions/sNNNN/`. The sweep retains the first feasible occurrence of each
@@ -292,8 +292,8 @@ partition_experiments/<platform>/<case>/
   triton/
     sweep.json
     manifest.tsv
-    runs/<configuration-id>/partition.txt
     solutions/sNNNN/partition.txt
+    solutions/sNNNN/solution.json
 ```
 
 The four seed file hashes determine the seed ID. Each method records which

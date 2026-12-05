@@ -35,29 +35,29 @@ class TritonPartSweepTests(unittest.TestCase):
             self.assertEqual(tuple(row[key] for key in ("timing_aware", *sweep.TIMING_WEIGHT_FIELDS)),
                              profiles[row["timing_profile"]])
 
-    def test_publish_keeps_first_feasible_bipartition_and_all_raw_assignments(self):
+    def test_publish_keeps_first_feasible_bipartition_and_all_run_metrics(self):
         with tempfile.TemporaryDirectory() as temporary:
-            stage = Path(temporary)
+            stage = Path(temporary) / "sweep"
+            assignments_dir = Path(temporary) / "assignments"
+            stage.mkdir()
+            assignments_dir.mkdir()
             (stage / "vertices.txt").write_text("port\na\nb\nc\n")
             points = sweep.sweep_points(("P0_mincut", "P1_default"), (1, 4), (1,))
             metric_fields = (
                 "instances_0", "instances_1", "area_0_um2", "area_1_um2", "area_imbalance_um2",
                 "area_ratio_0", "area_ratio_1", "balance_error", "cut_nets", "cut_pin_partition",
-                "runtime_seconds", "partition_file", "metadata_file",
+                "runtime_seconds",
             )
             raw = ("port 0\na 0\nb 1\nc 1\n", "port 0\na 0\nb 1\nc 1\n",
                    "port 0\na 1\nb 0\nc 1\n", "c 0\nb 0\na 1\nport 1\n")
             records = []
             for point, ratio0, cut_nets, partition_text in zip(points, (0.48, 0.48, 0.51, 0.52), (10, 20, 30, 5), raw):
-                directory = Path("runs") / point[0]
-                partition = directory / "partition.txt"
-                (stage / directory).mkdir(parents=True)
-                (stage / partition).write_text(partition_text)
+                (assignments_dir / f"{point[0]}.txt").write_text(partition_text)
                 records.append((*point, 1, 2, ratio0 * 100, (1 - ratio0) * 100, 4,
-                                ratio0, 1 - ratio0, 0.04, cut_nets, 0, 0.2, partition, directory / "solution.json"))
+                                ratio0, 1 - ratio0, 0.04, cut_nets, 0, 0.2))
             (stage / "manifest.tsv").write_text(sweep.tsv_text([[*sweep.PLAN_FIELDS, *metric_fields], *records]))
 
-            self.assertEqual(sweep.write_solution_metadata(stage, points), {
+            self.assertEqual(sweep.write_solution_metadata(stage, assignments_dir, points), {
                 "run_count": 4, "retained_count": 2, "duplicate_count": 1, "infeasible_count": 1,
             })
             with (stage / "manifest.tsv").open() as handle:
@@ -65,11 +65,19 @@ class TritonPartSweepTests(unittest.TestCase):
             self.assertEqual([row["retained"] for row in rows], ["False", "True", "True", "False"])
             self.assertEqual(rows[3]["duplicate_of"], points[1][0])
             self.assertEqual(rows[3]["assignment_sha256"], rows[1]["assignment_sha256"])
+            self.assertEqual([row["cut_nets"] for row in rows], ["10", "20", "30", "5"])
+            self.assertFalse((stage / "runs").exists())
             self.assertEqual({path.parent.name for path in (stage / "solutions").glob("*/partition.txt")},
                              {"s0001", "s0002"})
             for row, partition_text in zip(rows, raw):
-                self.assertEqual((stage / row["partition_file"]).read_text(), partition_text)
+                if row["retained"] == "True":
+                    self.assertEqual((stage / row["candidate_file"]).read_text(), partition_text)
+                    self.assertTrue((stage / row["metadata_file"]).is_file())
+                else:
+                    self.assertEqual((row["candidate_file"], row["metadata_file"]), ("", ""))
             candidate = json.loads((stage / "solutions/s0001/solution.json").read_text())
+            self.assertEqual(candidate["candidate_file"], "solutions/s0001/partition.txt")
+            self.assertEqual(candidate["metadata_file"], "solutions/s0001/solution.json")
             self.assertIsNone(candidate["net_timing_factor"])
             self.assertEqual(candidate["runtime_seconds"], 0.2)
 

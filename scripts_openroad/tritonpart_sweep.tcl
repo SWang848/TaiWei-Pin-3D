@@ -22,6 +22,7 @@ set seed_dir $::env(RESULTS_DIR)
 load_design [file join $seed_dir 2_2_floorplan_io.odb] [file join $seed_dir 1_synth.sdc] "TritonPart logic-on-logic sweep"
 
 set sweep_dir $::env(TRITONPART_SWEEP_DIR)
+set assignments_dir $::env(TRITONPART_ASSIGNMENTS_DIR)
 set plan_file [file join $sweep_dir plan.tsv]
 set plan [open $plan_file r]
 set manifest [open [file join $sweep_dir manifest.tsv] w]
@@ -29,7 +30,7 @@ set vertices_file [file join $sweep_dir vertices.txt]
 try {
   set header [gets $plan]
   set metrics_fields {instances_0 instances_1 area_0_um2 area_1_um2 area_imbalance_um2
-    area_ratio_0 area_ratio_1 balance_error cut_nets cut_pin_partition runtime_seconds partition_file metadata_file}
+    area_ratio_0 area_ratio_1 balance_error cut_nets cut_pin_partition runtime_seconds}
   puts $manifest "$header\t[join $metrics_fields "\t"]"
   set dbu [_get_dbu]
   set area_scale [expr {double($dbu) * $dbu}]
@@ -42,9 +43,7 @@ try {
       set timing_weights [list -net_timing_factor $net_factor -path_timing_factor $path_factor \
         -path_snaking_factor $snaking_factor]
     }
-    set relative_partition [file join runs $config_id partition.txt]
-    set solution [file join $sweep_dir $relative_partition]
-    file mkdir [file dirname $solution]
+    set solution [file join $assignments_dir $config_id.txt]
     set start [clock microseconds]
     run_triton_part $solution $ub $seed $base_balance $timing_aware $timing_weights
     set runtime [expr {([clock microseconds] - $start) / 1e6}]
@@ -62,7 +61,7 @@ try {
     set cut [calc_cut_nets_from_solution $solution $::IGNORE_NET_NAMES "" $pin]
 
     set metrics [list [dict get $stats count0] [dict get $stats count1] $area0 $area1 $imbalance \
-      $ratio0 $ratio1 [dict get $stats balance_err] $cut $pin $runtime $relative_partition [file join runs $config_id solution.json]]
+      $ratio0 $ratio1 [dict get $stats balance_err] $cut $pin $runtime]
     puts $manifest "$row\t[join $metrics "\t"]"
     flush $manifest
     puts "INFO [_ts]: $config_id cut_nets=$cut area_ratio={$ratio0 $ratio1} runtime_seconds=$runtime"

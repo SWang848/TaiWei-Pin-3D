@@ -63,7 +63,7 @@ def assignment_digest(path, expected_names):
     return hashlib.sha256(labels).hexdigest()
 
 
-def write_solution_metadata(stage, points):
+def write_solution_metadata(stage, assignments_dir, points):
     with (stage / "manifest.tsv").open(encoding="utf-8", newline="") as manifest:
         reader = csv.DictReader(manifest, delimiter="\t")
         rows = list(reader)
@@ -86,7 +86,7 @@ def write_solution_metadata(stage, points):
         expected_point = tuple("" if value is None else str(value) for value in point)
         if tuple(row[field] for field in PLAN_FIELDS) != expected_point:
             raise RuntimeError(f"TritonPart manifest differs from the plan at {point[0]}")
-        partition = stage / row["partition_file"]
+        partition = assignments_dir / f"{row['configuration_id']}.txt"
         digest = assignment_digest(partition, expected_names)
         metadata = dict(row)
         for key in integer_fields:
@@ -105,23 +105,25 @@ def write_solution_metadata(stage, points):
         )
         duplicate_of = retained_by_digest.get(digest) if feasible else None
         retained = feasible and duplicate_of is None
-        candidate_file = f"solutions/{row['solution_id']}/partition.txt" if retained else ""
+        solution_dir = f"solutions/{row['solution_id']}"
+        candidate_file = f"{solution_dir}/partition.txt" if retained else ""
+        metadata_file = f"{solution_dir}/solution.json" if retained else ""
         selection = {
             "feasible": feasible, "retained": retained, "duplicate_of": duplicate_of or "",
-            "assignment_sha256": digest, "candidate_file": candidate_file,
+            "assignment_sha256": digest, "candidate_file": candidate_file, "metadata_file": metadata_file,
         }
         row.update(selection)
-        metadata.update(selection)
-        metadata_path = stage / row["metadata_file"]
-        metadata_path.write_text(json.dumps(metadata, indent=2, allow_nan=False) + "\n", encoding="utf-8")
         if retained:
             retained_by_digest[digest] = row["configuration_id"]
             candidate = stage / candidate_file
             candidate.parent.mkdir()
-            os.link(partition, candidate)
-            os.link(metadata_path, candidate.with_name("solution.json"))
+            partition.rename(candidate)
+            metadata.update(selection)
+            (stage / metadata_file).write_text(
+                json.dumps(metadata, indent=2, allow_nan=False) + "\n", encoding="utf-8",
+            )
 
-    added_fields = ("feasible", "retained", "duplicate_of", "assignment_sha256", "candidate_file")
+    added_fields = ("feasible", "retained", "duplicate_of", "assignment_sha256", "candidate_file", "metadata_file")
     with (stage / "manifest.tsv").open("w", encoding="utf-8", newline="") as manifest:
         writer = csv.DictWriter(manifest, fieldnames=(*fields, *added_fields), delimiter="\t", lineterminator="\n")
         writer.writeheader()
@@ -146,7 +148,9 @@ def generate(config, points, *, output_dir=None, preparation_dir=None, seed_resu
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".tritonpart-", dir=destination.parent) as temporary:
         stage = Path(temporary) / "sweep"
+        assignments_dir = Path(temporary) / "assignments"
         stage.mkdir()
+        assignments_dir.mkdir()
         command = seed_make_command(config, Path(temporary) / "openroad", "tritonpart_sweep",
                                     results_dir=prepared / "results")
         command.append("ord-tritonpart-sweep")
@@ -155,7 +159,10 @@ def generate(config, points, *, output_dir=None, preparation_dir=None, seed_resu
         print(f"Running {len(points)} TritonPart configurations. Log: {log_path}", flush=True)
         with log_path.open("w", encoding="utf-8") as log:
             result = subprocess.run(
-                command, cwd=REPO_ROOT, env={**os.environ, "TRITONPART_SWEEP_DIR": str(stage)},
+                command, cwd=REPO_ROOT, env={
+                    **os.environ, "TRITONPART_SWEEP_DIR": str(stage),
+                    "TRITONPART_ASSIGNMENTS_DIR": str(assignments_dir),
+                },
                 stdout=log, stderr=subprocess.STDOUT, check=False,
             )
         if result.returncode or not (stage / "manifest.tsv").is_file():
@@ -163,7 +170,7 @@ def generate(config, points, *, output_dir=None, preparation_dir=None, seed_resu
                 tail = "".join(deque(log, maxlen=25)).rstrip()
             raise RuntimeError(f"TritonPart sweep failed (make exit {result.returncode}).\n{tail}")
 
-        counts = write_solution_metadata(stage, points)
+        counts = write_solution_metadata(stage, assignments_dir, points)
         (stage / "sweep.json").write_text(json.dumps({
             "algorithm": "TritonPart",
             "design_config": str(config),
@@ -206,7 +213,7 @@ def main(argv=None):
                                   preparation_dir=args.preparation_dir, seed_results=args.seed_results, fresh_seed=args.fresh_seed)
     except (OSError, RuntimeError, ValueError) as error:
         parser.exit(1, f"error: {error}\n")
-    print(f"Saved {counts['run_count']} runs to {output}")
+    print(f"Recorded {counts['run_count']} runs in {output / 'manifest.tsv'}")
     print(f"Retained {counts['retained_count']} unique feasible partitions "
           f"({counts['duplicate_count']} duplicates and {counts['infeasible_count']} infeasible runs)")
 
