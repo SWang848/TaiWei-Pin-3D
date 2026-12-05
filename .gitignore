@@ -43,16 +43,13 @@ script_cheatsheet
 work.codex/
 .pbs_*
 
-# Shared 2D preparation and partition candidates.
+# Generated 2D seeds and candidates for SA, TritonPart, and Place-MoL.
+# Include this directory when copying prepared inputs to the cluster with rsync.
 /partition_experiments/
 
-# SA generates its own candidates and prepared seed from a 2D design config.
+# Legacy output directories from before the shared layout.
 /partition_experiments_sa/
-
-# TritonPart generates full tier partitions and a shared 2D seed.
 /partition_experiments_triton/
-
-# Place-MoL generates partitions and a private/reusable 2D preparation seed.
 /partition_experiments_placemol/
 
 # ignore CC results
