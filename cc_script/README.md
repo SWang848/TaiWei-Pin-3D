@@ -61,6 +61,9 @@ bash cc_script/run.sh bp_fe 4 --method placemol
 # Evaluate TritonPart assignments.
 bash cc_script/run.sh bp_be 4 --method triton
 
+# Evaluate TritonPart assignments through legalization, before CTS.
+bash cc_script/run.sh bp_be 4 --method triton --placement-only
+
 # Check the ready inputs and preview without submitting.
 bash cc_script/run.sh bp_be 4 --dry-run
 ```
@@ -71,8 +74,8 @@ are rejected before a run directory is created or jobs are submitted.
 
 One Slurm array is submitted. Each task uses a prepared partition and the existing
 2D seed, starting the 3D OpenROAD flow without the 2D synthesis/partitioning
-bootstrap. The existing SIF is reused. Defaults are 8 CPUs, 16 GiB memory and
-2 hours per candidate, based on the `bp_be` pilot:
+bootstrap. The existing SIF is reused. Defaults are 8 CPUs, 16 GiB memory, and
+a 4-hour time limit per candidate. The `bp_be` pilot measured the following:
 
 | Solution | Elapsed | Peak memory | CPU efficiency with 8 cores |
 | --- | --- | --- | --- |
@@ -94,6 +97,16 @@ partitions selected in solution-ID order. Without `--limit`, every prepared
 partition is queued. The preview prints the selected IDs and `--array=0-1%2`.
 Slurm schedules the two tasks independently, so they may start at different times.
 Each task uses the CPU, memory and time settings in [config.sh](config.sh).
+
+For a placement-only preview, add `--placement-only` to the dry run:
+
+```bash
+bash cc_script/run.sh bp_be 4 --method triton --placement-only --dry-run
+```
+
+This mode uses the same prepared seed, solution IDs, and Slurm array. Each task
+finishes `ord-legalize-upper` followed by `ord-legalize-bottom`. The submission
+metadata records the stop stage.
 
 Run submission from the host shell on an allocated compute node, outside
 Apptainer, with a Python module loaded. The batch jobs launch Apptainer themselves.
@@ -155,6 +168,11 @@ The full flow log is stored once as `run.log` inside `output.tar`, alongside the
 reports and stage logs. Generated design files under `results/` and intermediate
 files under `objects/` are excluded from the archive to reduce storage and transfer
 size. Final metrics are also saved separately as `openroad_eval.json`.
+Placement-only jobs return the same two files. In their JSON, `_meta.stage` is
+`placement`, and `detailedplace__` metrics report legalized HPWL, setup WNS and
+TNS, actual worst setup slack, estimated power, and available endpoint counts
+and design area. The archive contains the placement reports and logs.
+
 To inspect the flow log on an allocated compute node:
 
 ```bash
@@ -166,8 +184,8 @@ squeue --array --jobs=ARRAY_JOB_ID
 ```
 
 Each job stages the runtime files, installed tools, seed and its selected partition
-into `$SLURM_TMPDIR`. Synthesis is already complete; 3D placement, routing and
-reports are written on local temporary storage. At exit, the job archives its
+into `$SLURM_TMPDIR`. Synthesis is already complete. Backend stages and reports
+use local temporary storage. At exit, the job archives its
 outputs and saves them and the metrics to the run directory under `$SCRATCH/taiwei`.
 The staged ORFS tree includes `tools/install`, `dependencies/lib`, and
 `dependencies/lib64` when present. These matching shared libraries are required
@@ -180,9 +198,18 @@ A warning five minutes before the time limit triggers an attempt to save partial
 outputs. Node failure, SIGKILL or unavailable shared storage can prevent recovery.
 The implementation in `lib/` handles staging, execution and copy-back.
 
-## Summarize final PPA
+## Summarize PPA
 
-After extracting the result archives, run the standard-library-only
+For placement-only runs, the copied `openroad_eval.json` files are sufficient to
+create `partition_placement.csv`. Its wirelength column is `placement_hpwl`
+in micrometers. Slack uses the timing report's units, which are nanoseconds for
+Nangate45. Power is in watts.
+
+```bash
+python3 summarize_partitions.py cc_results/RUN_ID --stage placement
+```
+
+For full runs, extract the result archives and run the standard-library-only
 [summarize_partitions.py](../summarize_partitions.py) from the repository root:
 
 ```bash

@@ -6,8 +6,10 @@
 
 set -euo pipefail
 fail() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
-[[ $# == 5 || $# == 8 ]] || fail 'Submit using bash cc_script/run.sh CASE PARALLEL_JOBS.'
+[[ $# == 5 || $# == 8 || $# == 9 ]] || fail 'Submit using bash cc_script/run.sh CASE PARALLEL_JOBS.'
 platform="$1"; design="$2"; run_directory="$3"; tier="$4"; iterations="$5"
+stop_after="${9:-}"
+[[ -z "$stop_after" || "$stop_after" == ord-legalize-bottom ]] || fail 'Invalid backend stop stage.'
 [[ "$platform" =~ ^[A-Za-z0-9_-]+$ && "$design" =~ ^[A-Za-z0-9_-]+$ ]] || fail 'Invalid platform or case.'
 : "${TAIWEI_BASE:?Submit using cc_script/run.sh.}"
 : "${ORFS_BASE:?Set ORFS_BASE in cc_script/config.sh.}"
@@ -20,7 +22,7 @@ platform="$1"; design="$2"; run_directory="$3"; tier="$4"; iterations="$5"
 : "${SLURM_ARRAY_JOB_ID:?Missing array job ID.}"
 
 code_root="$(realpath -e "$TAIWEI_BASE")"
-if [[ $# == 8 ]]; then
+if (( $# >= 8 )); then
   input_dir="$6"; seed_dir="$7"; partition_name="$8"
 else
   # Arrays submitted before the layout change carry only the case name.
@@ -81,6 +83,7 @@ run_container() {
     --pwd /TaiWei-Pin-3D \
     --env "NUM_CORES=$SLURM_CPUS_PER_TASK" \
     --env "OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK" \
+    --env "STOP_AFTER=$stop_after" \
     "$CC_IMAGE" bash --noprofile --norc /TaiWei-Pin-3D/cc_script/lib/container.sh \
     "$platform" "$design" "$input_relative" "$tier" "$iterations" "$solution_id" "$variant" \
     > "$workspace/run.log" 2>&1 &

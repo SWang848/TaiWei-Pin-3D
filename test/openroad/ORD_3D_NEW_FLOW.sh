@@ -18,6 +18,7 @@ Optional environment variables:
                           partition artifacts from an existing result variant,
                           then continue from ord-pre
   START_FROM=<stage>      Resume from a later stage
+  STOP_AFTER=<stage>     Run through this stage (default: ord-final)
   OUTER_ITERATIONS=N      Number of staged preCTS outer-loop iterations (default: 1)
   NUM_CORES=N             Exported before sourcing the flow environment
   PIN3D_ALLOW_NET_FLOW    on/off, default on
@@ -83,6 +84,7 @@ OUTER_ITERATIONS="${OUTER_ITERATIONS:-1}"
 export OUTER_ITERATIONS
 export OUTER_ITERATIONS="${OUTER_ITERATIONS}"
 START_FROM="${START_FROM:-}"
+STOP_AFTER="${STOP_AFTER:-ord-final}"
 
 stage_order_index() {
   case "$1" in
@@ -105,23 +107,28 @@ stage_order_index() {
     ord-route) echo 170 ;;
     ord-final) echo 180 ;;
     *)
-      echo "ERROR: unsupported START_FROM stage '$1'" >&2
+      echo "ERROR: unsupported ${2} stage '$1'" >&2
       exit 1
       ;;
   esac
 }
 
 if [[ -n "${START_FROM}" ]]; then
-  START_FROM_INDEX="$(stage_order_index "${START_FROM}")"
+  START_FROM_INDEX="$(stage_order_index "${START_FROM}" START_FROM)"
 else
   START_FROM_INDEX=0
+fi
+STOP_AFTER_INDEX="$(stage_order_index "${STOP_AFTER}" STOP_AFTER)"
+if (( START_FROM_INDEX > STOP_AFTER_INDEX )); then
+  echo "ERROR: START_FROM=${START_FROM} is later than STOP_AFTER=${STOP_AFTER}" >&2
+  exit 1
 fi
 
 should_run_stage() {
   local stage="$1"
   local stage_index
-  stage_index="$(stage_order_index "${stage}")"
-  [[ "${stage_index}" -ge "${START_FROM_INDEX}" ]]
+  stage_index="$(stage_order_index "${stage}" flow)"
+  (( START_FROM_INDEX <= stage_index && stage_index <= STOP_AFTER_INDEX ))
 }
 
 run_make() {
@@ -184,6 +191,7 @@ echo "[run] PIN3D_ALLOW_NET_FLOW=${PIN3D_ALLOW_NET_FLOW:-on}"
 echo "[run] PIN3D_SPLIT_NET_FLOW=${PIN3D_SPLIT_NET_FLOW:-on}"
 echo "[run] REUSE_2DPART_FROM_VARIANT=${REUSE_2DPART_FROM_VARIANT:-}"
 echo "[run] START_FROM=${START_FROM:-}"
+echo "[run] STOP_AFTER=${STOP_AFTER}"
 
 if [[ -n "${START_FROM}" ]]; then
   echo "[run] resume mode enabled, skip clean_all/reuse/ord-3d-flow-2dpart bootstrap"

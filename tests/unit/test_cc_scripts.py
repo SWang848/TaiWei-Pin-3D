@@ -435,7 +435,7 @@ if [[ "${CC_TEST_NO_METRICS:-0}" != 1 ]]; then printf '{}\\n' > "$directory/open
         self.assertTrue(all("NUM_CORES=6" in row["args"] for row in calls))
         self.assertTrue(all("build" not in row["args"] for row in calls))
 
-    def test_triton_worker_stages_its_pinned_seed_and_full_partition(self):
+    def test_triton_worker_stops_at_placement_and_stages_its_pinned_seed(self):
         method = self.case_dir / "triton"
         solution = method / "solutions/s0000"
         solution.mkdir(parents=True)
@@ -449,21 +449,53 @@ if [[ "${CC_TEST_NO_METRICS:-0}" != 1 ]]; then printf '{}\\n' > "$directory/open
         (method / "sweep.json").write_text(json.dumps({
             "seed_id": seed.name, "seed_directory": f"../preparation/{seed.name}",
         }))
-        run_dir = self.make_worker_fixture("--method", "triton")
+        run_dir = self.make_worker_fixture("--method", "triton", "--placement-only")
+        launcher = Path("test/openroad/ORD_3D_NEW_FLOW.sh")
+        extractor = Path("util/extract_eval_metrics.py")
+        shutil.copyfile(REPO_ROOT / launcher, self.repo / launcher)
+        shutil.copyfile(REPO_ROOT / extractor, self.repo / extractor)
+        self.write_command("make", """#!/bin/bash
+set -euo pipefail
+[[ ! -v MACRO_PARTITION_FILE ]]
+case "${!#}" in
+  ord-cts|ord-cts-post|ord-route|ord-final) exit 93 ;;
+  ord-legalize-bottom)
+    mkdir -p "$LOG_DIR" "$REPORTS_DIR"
+    printf 'legalized HPWL 123.0 u\\nlegalized HPWL 104.5 u\\n' > "$LOG_DIR/3_4_lg_bottom.log"
+    printf 'tns max 0.00\\nwns max 0.00\\nworst slack max 0.10\\nTotal 0.02 0.01 0.00 0.03 100.0%%\\n' \\
+      > "$REPORTS_DIR/3_detailed_place_bottom.rpt"
+    ;;
+esac
+""")
         metadata = json.loads((run_dir / "logs/submission.json").read_text())
         self.assertEqual(metadata["method"], "triton")
         self.assertEqual(metadata["seed_results_directory"], str(seed / "results"))
+        self.assertEqual(metadata["stop_after"], "ord-legalize-bottom")
 
         call, = self.submission_calls()
+        self.assertEqual(call[-1], "ord-legalize-bottom")
         _, environment = self.job_command()
-        worker = subprocess.run(["bash", *call[-9:]], env=environment, text=True, capture_output=True, timeout=30)
+        worker = subprocess.run(["bash", *call[-10:]], env=environment, text=True, capture_output=True, timeout=30)
         self.assertEqual(worker.returncode, 0, worker.stderr + worker.stdout)
         local_repo, = (self.base / "node-local/task_0_r0").glob("taiwei.*/TaiWei-Pin-3D")
         variant = Path("nangate45_3D/bp_be/cc_2000_s0000")
         self.assertEqual((local_repo / "results" / variant / "partition.txt").read_text(), assignment)
         self.assertEqual((local_repo / "results" / variant / "1_synth.sdc").read_text(),
                          "pinned synthesis constraints\n")
-        self.assertTrue((local_repo / "reports" / variant / "launcher.tsv").read_text().startswith("\t"))
+        saved = run_dir / "results/s0000"
+        self.assertEqual(sorted(path.name for path in saved.iterdir()), ["openroad_eval.json", "output.tar"])
+        payload = json.loads((saved / "openroad_eval.json").read_text())
+        self.assertEqual(payload["_meta"]["stage"], "placement")
+        self.assertEqual(payload["detailedplace__route__wirelength__hpwl"]["value"], 104.5)
+        self.assertEqual(payload["detailedplace__timing__setup__wns"]["value"], 0.0)
+        self.assertEqual(payload["detailedplace__timing__setup__ws"]["value"], 0.1)
+        self.assertFalse(any(key.startswith("finish__") for key in payload))
+        with tarfile.open(saved / "output.tar") as archive:
+            with archive.extractfile("run.log") as run_log:
+                log = run_log.read().decode()
+            self.assertIn("[run] make ord-legalize-upper\n[run] make ord-legalize-bottom\n", log)
+            self.assertNotIn("[run] make ord-cts", log)
+            self.assertNotIn("[run] make ord-route", log)
 
     def test_runtime_failure_before_flow_keeps_an_archived_diagnostic(self):
         run_dir = self.ready_fixture()

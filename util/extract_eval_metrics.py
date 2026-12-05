@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -22,6 +23,14 @@ COMPARE_BY_METRIC = {
     "finish__power__total": "<=",
     "finish__fep__violations": "<=",
     "finish__erc__violations": "<=",
+    "detailedplace__design__instance__area": "<=",
+    "detailedplace__power__total": "<=",
+    "detailedplace__timing__hold__violations": "<=",
+    "detailedplace__timing__setup__tns": ">=",
+    "detailedplace__timing__setup__violations": "<=",
+    "detailedplace__timing__setup__wns": ">=",
+    "detailedplace__timing__setup__ws": ">=",
+    "detailedplace__route__wirelength__hpwl": "<=",
 }
 
 
@@ -33,6 +42,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--openroad-report-dir", type=Path, help="OpenROAD report directory.")
     parser.add_argument("--openroad-result-dir", type=Path, help="OpenROAD result directory.")
     parser.add_argument("--openroad-output", type=Path, help="Output JSON path for OpenROAD.")
+    parser.add_argument("--openroad-stage", choices=("finish", "placement"), default="finish",
+                        help="Metrics checkpoint (default: finish).")
     parser.add_argument("--innovus-summary", type=Path, help="Innovus final_summary.txt path.")
     parser.add_argument("--innovus-output", type=Path, help="Output JSON path for Innovus.")
     parser.add_argument(
@@ -185,6 +196,58 @@ def build_openroad_payload(
     return payload
 
 
+def build_placement_payload(log_dir: Path, report_dir: Path, result_dir: Path) -> dict[str, Any]:
+    timing_path = report_dir / "3_detailed_place_bottom.rpt"
+    log_path = log_dir / "3_4_lg_bottom.log"
+    timing = timing_path.read_text(encoding="utf-8")
+    placement_log = log_path.read_text(encoding="utf-8")
+    payload: dict[str, Any] = {
+        "_meta": {
+            "tool": "OpenROAD",
+            "metrics_source": "OpenROAD",
+            "stage": "placement",
+            "stop_after": "ord-legalize-bottom",
+            "report_dir": str(report_dir),
+            "log_dir": str(log_dir),
+            "result_dir": str(result_dir),
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+        },
+    }
+
+    hpwl_values = re.findall(r"^legalized HPWL[ \t]+(\S+)[ \t]+(?:u|um|µm)\b", placement_log, re.M)
+    hpwl = parse_scalar(hpwl_values[-1]) if hpwl_values else None
+    metrics = {"detailedplace__route__wirelength__hpwl": hpwl}
+    timing_patterns = {
+        "detailedplace__timing__setup__wns": r"^wns max (\S+)",
+        "detailedplace__timing__setup__tns": r"^tns max (\S+)",
+        "detailedplace__timing__setup__ws": r"^worst slack max (\S+)",
+        "detailedplace__timing__setup__violations": r"^setup violation count (\d+)",
+        "detailedplace__timing__hold__violations": r"^hold violation count (\d+)",
+        "detailedplace__power__total": r"^Total[ \t]+(?:[\d.eE+-]+[ \t]+){3}(\S+)",
+    }
+    for key, pattern in timing_patterns.items():
+        match = re.search(pattern, timing, re.M)
+        metrics[key] = parse_scalar(match.group(1)) if match else None
+    area = re.search(r"^Design area (\S+) um\^2", placement_log, re.M)
+    metrics["detailedplace__design__instance__area"] = parse_scalar(area.group(1)) if area else None
+
+    missing: list[str] = []
+    for key, value in metrics.items():
+        add_metric(payload, missing, key, value if value is not None and math.isfinite(value) else None)
+    required = (
+        "detailedplace__route__wirelength__hpwl",
+        "detailedplace__timing__setup__wns",
+        "detailedplace__timing__setup__tns",
+        "detailedplace__power__total",
+    )
+    absent = [key for key in required if key in missing]
+    if absent:
+        raise ValueError(f"missing placement metrics in {timing_path} or {log_path}: {', '.join(absent)}")
+    if missing:
+        payload["_meta"]["missing_metrics"] = missing
+    return payload
+
+
 def build_innovus_payload(summary_path: Path) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "_meta": {
@@ -303,14 +366,20 @@ def main() -> int:
             raise SystemExit(f"OpenROAD extraction requires: {', '.join(missing_args)}")
 
         openroad_output = args.openroad_output or (args.openroad_report_dir / "openroad_eval.json")
-        openroad_payload = build_openroad_payload(
-            repo_root,
-            args.openroad_log_dir.resolve(),
-            args.openroad_report_dir.resolve(),
-            args.openroad_result_dir.resolve(),
-        )
+        openroad_dirs = (args.openroad_log_dir.resolve(), args.openroad_report_dir.resolve(),
+                         args.openroad_result_dir.resolve())
+        if args.openroad_stage == "placement":
+            try:
+                openroad_payload = build_placement_payload(*openroad_dirs)
+            except (OSError, ValueError) as error:
+                raise SystemExit(f"OpenROAD placement metrics: {error}") from error
+        else:
+            openroad_payload = build_openroad_payload(repo_root, *openroad_dirs)
         openroad_output.parent.mkdir(parents=True, exist_ok=True)
-        openroad_output.write_text(json.dumps(openroad_payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        output_text = json.dumps(openroad_payload, indent=2, sort_keys=True) + "\n"
+        temporary_output = openroad_output.with_name(openroad_output.name + ".tmp")
+        temporary_output.write_text(output_text, encoding="utf-8")
+        temporary_output.replace(openroad_output)
         print(f"[write] {openroad_output}")
 
     if args.innovus_summary:

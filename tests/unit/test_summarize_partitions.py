@@ -77,6 +77,24 @@ class SummarizePartitionsTests(unittest.TestCase):
         self.assertEqual(rows[0]["power"], "0.012")
         self.assertEqual(errors, "")
 
+    def test_placement_summary_reads_the_returned_json_without_unpacking(self):
+        self.write("s0048", "openroad_eval.json", json.dumps({
+            "detailedplace__route__wirelength__hpwl": {"value": 1500.5},
+            "detailedplace__timing__setup__tns": {"value": 0},
+            "detailedplace__timing__setup__wns": {"value": 0},
+            "detailedplace__power__total": {"value": 0.12},
+            "finish__timing__setup__tns": {"value": -10},
+        }))
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as errors:
+            result = summary.main([str(self.run), "--stage", "placement"])
+        self.assertEqual(result, 0)
+        self.assertEqual(errors.getvalue(), "")
+        with (self.run / "partition_placement.csv").open(newline="") as handle:
+            self.assertEqual(list(csv.DictReader(handle)), [{
+                "idx": "48", "placement_hpwl": "1500.5", "tns": "0.0", "wns": "0.0",
+                "power": "0.12", "cost": "",
+            }])
+
     def test_finish_and_per_net_reports_supply_missing_metrics(self):
         self.write("s0048", "reports/variant/6_finish.rpt",
                    "tns max -6.5\nwns max -0.55\n"

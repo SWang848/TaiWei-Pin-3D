@@ -62,4 +62,9 @@ export SKIP_2D_PART=1
 unset START_FROM REUSE_2DPART_FROM_VARIANT
 printf '[cc] solution=%s variant=%s partition=%s\n' "$solution_id" "$variant" "$result_dir/partition.txt"
 bash test/openroad/ORD_3D_NEW_FLOW.sh "$platform" "$variant" openroad "$design"
-[[ -s "$report_dir/openroad_eval.json" ]] || fail 'Flow returned without its final OpenROAD metrics JSON.'
+if [[ "${STOP_AFTER:-}" == ord-legalize-bottom ]]; then
+  "$PYTHON_EXE" util/extract_eval_metrics.py --openroad-stage placement \
+    --openroad-log-dir "$repo/logs/$platform/$design/$variant" \
+    --openroad-report-dir "$report_dir" --openroad-result-dir "$result_dir"
+fi
+[[ -s "$report_dir/openroad_eval.json" ]] || fail 'Flow returned without its OpenROAD metrics JSON.'

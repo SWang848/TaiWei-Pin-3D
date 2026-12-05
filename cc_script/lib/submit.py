@@ -68,7 +68,7 @@ def create_run(output_root, solutions):
 
 
 def build_submission(repo, run_dir, platform, case, parallel, count, resources, tier, iterations, account,
-                     input_dir, seed_dir, partition_name):
+                     input_dir, seed_dir, partition_name, stop_after=None):
     command = [
         "sbatch", "--parsable", "--export=ALL", "--nodes=1", "--ntasks=1",
         f"--cpus-per-task={resources['cpus_per_task']}", f"--mem={resources['memory']}",
@@ -80,6 +80,8 @@ def build_submission(repo, run_dir, platform, case, parallel, count, resources, 
         command.append(f"--account={account}")
     command += [str(repo / "cc_script/lib/job.sbatch"), platform, case, str(run_dir),
                 tier, str(iterations), str(input_dir), str(seed_dir), partition_name]
+    if stop_after:
+        command.append(stop_after)
     return command
 
 
@@ -102,8 +104,11 @@ def main():
                         help="run at most this many partitions, in solution-ID order")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--method", choices=PARTITION_FILES, default="sa", help="Partition method (default sa)")
+    parser.add_argument("--placement-only", action="store_true",
+                        help="stop after both tiers are legalized, before CTS")
     args = parser.parse_args()
     env = os.environ
+    stop_after = "ord-legalize-bottom" if args.placement_only else None
 
     repo = Path(env["TAIWEI_BASE"]).resolve()
     input_root = Path(env.get("CC_INPUT_ROOT", repo / "partition_experiments")).resolve()
@@ -141,13 +146,15 @@ def main():
 
     command = build_submission(repo, run_dir, platform, args.case, args.parallel,
                                len(solutions), resources, tier, iterations,
-                               env.get("CC_ACCOUNT", "").strip(), input_dir, seed_dir, partition_name)
+                               env.get("CC_ACCOUNT", "").strip(), input_dir, seed_dir, partition_name,
+                               stop_after)
     print(f"Prepared solutions: {len(solutions)}; maximum concurrent candidates: {args.parallel}")
     if args.limit is not None:
         print("Selected solutions: " + ", ".join(item["solution_id"] for item in solutions))
     print(f"Input directory: {input_dir}")
     print(f"Seed directory: {seed_dir}")
     print(f"Run directory: {run_dir}")
+    print(f"Stop after: {stop_after or 'ord-final'}")
     if args.dry_run:
         print(shlex.join(command))
         return
@@ -160,7 +167,8 @@ def main():
                 "max_parallel": args.parallel, "solutions": solutions,
                 "jobs": {"array": job_id}, "working_storage": "SLURM_TMPDIR",
                 "layout_version": 3, "input_mode": "direct-copy",
-                "solution_list": "logs/solutions.txt", "resources": resources}
+                "solution_list": "logs/solutions.txt", "resources": resources,
+                "stop_after": stop_after or "ord-final"}
     try:
         save_submission(run_dir, metadata)
     except OSError:

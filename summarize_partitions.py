@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Collect final OpenROAD partition metrics into one CSV (standard library only)."""
+"""Collect OpenROAD partition metrics into one CSV (standard library only)."""
 
 from __future__ import annotations
 
@@ -18,6 +18,12 @@ METRIC_KEYS = {
     "tns": "finish__timing__setup__tns",
     "wns": "finish__timing__setup__ws",
     "power": "finish__power__total",
+}
+PLACEMENT_METRIC_KEYS = {
+    "placement_hpwl": "detailedplace__route__wirelength__hpwl",
+    "tns": "detailedplace__timing__setup__tns",
+    "wns": "detailedplace__timing__setup__wns",
+    "power": "detailedplace__power__total",
 }
 SUMMARY_LABELS = {
     "after_routing_wirelength": "Wire Length",
@@ -110,9 +116,11 @@ def routed_wirelength(text: str) -> float | None:
     return round(sum(values), 2) if values else None
 
 
-def collect_partition(partition: Path) -> dict[str, int | float | None]:
+def collect_partition(partition: Path, *, stage: str = "finish") -> dict[str, int | float | None]:
     reports = find_reports(partition)
-    row: dict[str, int | float | None] = dict.fromkeys(COLUMNS)
+    metric_keys = PLACEMENT_METRIC_KEYS if stage == "placement" else METRIC_KEYS
+    ppa_columns = tuple(PLACEMENT_METRIC_KEYS) if stage == "placement" else PPA_COLUMNS
+    row: dict[str, int | float | None] = dict.fromkeys(("idx", *ppa_columns, "cost"))
     row["idx"] = int(partition.name[1:])
 
     text = read_text(reports["openroad_eval.json"])
@@ -121,11 +129,17 @@ def collect_partition(partition: Path) -> dict[str, int | float | None]:
             payload = json.loads(text)
             if not isinstance(payload, dict):
                 raise ValueError("expected a JSON object")
-            for column, key in METRIC_KEYS.items():
+            for column, key in metric_keys.items():
                 metric = payload.get(key)
                 row[column] = scalar(metric.get("value") if isinstance(metric, dict) else metric)
         except ValueError as error:
             warn(f"{partition.name}: invalid evaluation JSON: {error}")
+
+    if stage == "placement":
+        missing = [column for column in ppa_columns if row[column] is None]
+        if missing:
+            warn(f"{partition.name}: missing placement metrics: {', '.join(missing)}; leaving blanks")
+        return row
 
     summary = read_text(reports["final_summary.txt"])
     for column, label in SUMMARY_LABELS.items():
@@ -161,6 +175,8 @@ def collect_partition(partition: Path) -> dict[str, int | float | None]:
 def add_costs(
     rows: list[dict[str, int | float | None]],
     baseline: list[float] | None = None,
+    *,
+    ppa_columns: tuple[str, ...] = PPA_COLUMNS,
 ) -> None:
     """Sum absolute PPA ratios against a fixed baseline, if supplied."""
     for row in rows:
@@ -168,16 +184,16 @@ def add_costs(
     if baseline is None:
         return
 
-    if len(baseline) != len(PPA_COLUMNS):
-        raise ValueError("baseline must contain four values: routed wirelength, tns, wns, power")
+    if len(baseline) != len(ppa_columns):
+        raise ValueError(f"baseline must contain four values: {', '.join(ppa_columns)}")
     if any(not math.isfinite(value) or value == 0 for value in baseline):
         raise ValueError("baseline values must be finite and nonzero")
 
     for row in rows:
-        if any(row[column] is None for column in PPA_COLUMNS):
+        if any(row[column] is None for column in ppa_columns):
             continue
         normalized = []
-        for column, reference in zip(PPA_COLUMNS, baseline):
+        for column, reference in zip(ppa_columns, baseline):
             value = row[column]
             assert value is not None  # Complete rows have all four measurements.
             normalized.append(abs(value) / abs(reference))
@@ -186,20 +202,21 @@ def add_costs(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Summarize final PPA for unpacked OpenROAD CC partition results.",
+        description="Summarize OpenROAD CC partition results at the selected checkpoint.",
         epilog=(
             "Columns: idx (s0048 -> 48), after_routing_wirelength (um), tns (ns), "
             "wns (ns), power (W), cost (sum of abs(metric)/abs(baseline); lower is better). "
             "The baseline stays fixed for all candidates; its own cost is 4. "
-            "Without --baseline, cost is blank. Missing final metrics and their cost "
-            "are blank, never zero. "
-            "Extract output.tar archives before running this program."
+            "Use --stage placement for placement_hpwl instead of after_routing_wirelength. "
+            "Without --baseline, cost is blank. Missing metrics and their cost are blank, never zero."
         ),
     )
     parser.add_argument("input_dir", type=Path, help="CC run root, results directory, or sNNNN folder")
+    parser.add_argument("--stage", choices=("finish", "placement"), default="finish",
+                        help="use routed or legalized placement metrics (default: finish)")
     parser.add_argument(
         "-o", "--output", type=Path,
-        help="Output CSV path (default: INPUT_DIR/partition_ppa.csv)",
+        help="Output CSV path (defaults to partition_ppa.csv or partition_placement.csv under INPUT_DIR)",
     )
     parser.add_argument(
         "--baseline", type=float, nargs=4,
@@ -210,21 +227,24 @@ def main(argv: list[str] | None = None) -> int:
     input_dir = args.input_dir.expanduser().resolve()
     if not input_dir.is_dir():
         parser.error(f"input directory does not exist: {input_dir}")
-    output = args.output.expanduser() if args.output else input_dir / "partition_ppa.csv"
+    placement_only = args.stage == "placement"
+    ppa_columns = tuple(PLACEMENT_METRIC_KEYS) if placement_only else PPA_COLUMNS
+    default_name = "partition_placement.csv" if placement_only else "partition_ppa.csv"
+    output = args.output.expanduser() if args.output else input_dir / default_name
     if output.suffix.lower() != ".csv":
         parser.error("output filename must end in .csv")
     try:
         partitions = discover_partitions(input_dir)
-        rows = [collect_partition(partition) for partition in partitions]
-        add_costs(rows, args.baseline)
+        rows = [collect_partition(partition, stage=args.stage) for partition in partitions]
+        add_costs(rows, args.baseline, ppa_columns=ppa_columns)
         output.parent.mkdir(parents=True, exist_ok=True)
         with output.open("w", encoding="utf-8", newline="") as handle:
-            writer = csv.DictWriter(handle, fieldnames=COLUMNS)
+            writer = csv.DictWriter(handle, fieldnames=("idx", *ppa_columns, "cost"))
             writer.writeheader()
             writer.writerows(rows)
     except (OSError, ValueError) as error:
         parser.error(str(error))
-    complete = sum(all(row[column] is not None for column in PPA_COLUMNS) for row in rows)
+    complete = sum(all(row[column] is not None for column in ppa_columns) for row in rows)
     print(f"Wrote {len(rows)} partitions to {output.resolve()} ({complete} complete, {len(rows) - complete} incomplete)")
     return 0
 
