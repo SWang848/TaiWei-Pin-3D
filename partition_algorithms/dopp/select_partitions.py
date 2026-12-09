@@ -11,6 +11,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from partition_algorithms.dopp.partition_features import PartitionFeatures
+
 if TYPE_CHECKING:
     from numpy import ndarray
 
@@ -43,8 +48,8 @@ def read_partition(path: Path) -> dict[str, int]:
 
 
 def load_solutions(experiment_dir: Path) -> list[PartitionSolution]:
-    """Load numbered solution directories, preferring macro_partition.txt."""
-    solutions_dir = experiment_dir / "solutions"
+    """Load numbered solutions from the method directory or its solutions directory."""
+    solutions_dir = experiment_dir if experiment_dir.name == "solutions" else experiment_dir / "solutions"
     solutions = {}
     for folder in sorted(solutions_dir.iterdir()):
         match = re.fullmatch(r"s([0-9]+)", folder.name)
@@ -54,21 +59,16 @@ def load_solutions(experiment_dir: Path) -> list[PartitionSolution]:
         if index in solutions:
             raise ValueError(f"{folder}: duplicate numeric solution index {index}")
 
-        path = folder / "macro_partition.txt"
+        path = folder / "partition.txt"
         if not path.is_file():
-            path = folder / "partition.txt"
+            path = folder / "macro_partition.txt"
         if not path.is_file():
-            raise FileNotFoundError(f"{folder}: expected macro_partition.txt or partition.txt")
+            raise FileNotFoundError(f"{folder}: expected partition.txt or macro_partition.txt")
         solutions[index] = PartitionSolution(index, path, read_partition(path))
 
     if not solutions:
         raise ValueError(f"{solutions_dir}: no numbered solution directories found")
     return [solutions[index] for index in sorted(solutions)]
-
-
-def extract_features(solution: PartitionSolution) -> Sequence[float]:
-    """Return a fixed-width numeric feature vector for one partition."""
-    return ()
 
 
 def qr_rank_cleanup(features: ndarray) -> ndarray:
@@ -117,15 +117,22 @@ def silvey_titterington_torsney_d_optimal(
     )
 
 
-def select_solution_indices(solutions: Sequence[PartitionSolution], budget: int) -> list[int]:
+def select_solution_indices(
+    solutions: Sequence[PartitionSolution], budget: int, *, feature_extractor: PartitionFeatures | None = None
+) -> list[int]:
     """Return solution indices by descending D-optimal weight."""
     if not 1 <= budget <= len(solutions):
         raise ValueError(f"budget must be between 1 and {len(solutions)}, got {budget}")
 
-    feature_rows = [extract_features(solution) for solution in solutions]
+    if feature_extractor is None:
+        feature_extractor = PartitionFeatures.from_experiment(solutions[0].path.parents[2])
+    feature_rows = []
+    for solution in solutions:
+        try:
+            feature_rows.append(feature_extractor.extract(solution.assignments))
+        except ValueError as error:
+            raise ValueError(f"{solution.path}: {error}") from error
     feature_widths = {len(row) for row in feature_rows}
-    if feature_widths == {0}:
-        return []
     if len(feature_widths) != 1:
         raise ValueError("every solution must have the same number of features")
 
@@ -140,7 +147,7 @@ def select_solution_indices(solutions: Sequence[PartitionSolution], budget: int)
     column_scale[column_scale == 0] = 1
     features = qr_rank_cleanup(features / column_scale)
     if features.shape[1] == 0:
-        raise ValueError("the feature matrix has zero rank")
+        return [solution.index for solution in solutions[:budget]]
 
     basis, _ = np.linalg.qr(features)
     design = basis * np.sqrt(len(solutions))
@@ -152,7 +159,7 @@ def select_solution_indices(solutions: Sequence[PartitionSolution], budget: int)
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("experiment_dir", type=Path,
-                        help="Method directory containing solutions/, e.g. partition_experiments/<platform>/<case>/triton")
+                        help="TritonPart method directory or its solutions/ directory")
     parser.add_argument("--budget", type=int, required=True, help="Number of solutions to select")
     args = parser.parse_args()
 
@@ -162,8 +169,6 @@ def main() -> None:
     except (OSError, ValueError, RuntimeError) as error:
         parser.error(str(error))
 
-    if not indices:
-        print(f"Loaded {len(solutions)} solutions. The feature function returned no features.", file=sys.stderr)
     print(json.dumps(indices))
 
 

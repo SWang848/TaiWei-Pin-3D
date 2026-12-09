@@ -4,7 +4,6 @@
 import argparse
 from collections import deque
 import csv
-import hashlib
 from itertools import product
 import json
 import os
@@ -57,10 +56,7 @@ def assignment_digest(path, expected_names):
         unexpected = len(assignments.keys() - expected_names)
         raise ValueError(f"{path}: expected full TritonPart assignment ({missing} missing, {unexpected} unexpected)")
 
-    # Compare labels in the shared vertex order, invariant to exchanging 0 and 1.
-    flip = assignments[min(expected_names)]
-    labels = bytes(assignments[name] != flip for name in sorted(expected_names))
-    return hashlib.sha256(labels).hexdigest()
+    return artifacts.bipartition_sha256(assignments, sorted(expected_names))
 
 
 def write_solution_metadata(stage, assignments_dir, points):

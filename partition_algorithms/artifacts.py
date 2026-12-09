@@ -82,6 +82,13 @@ def file_sha256(path):
     return digest.hexdigest()
 
 
+def bipartition_sha256(assignments, vertex_order):
+    """Hash labels in the shared vertex order, invariant to exchanging the tiers."""
+    first_tier = assignments[vertex_order[0]]
+    labels = bytes(assignments[vertex] != first_tier for vertex in vertex_order)
+    return hashlib.sha256(labels).hexdigest()
+
+
 def seed_make_command(config, preparation_dir, variant, *, results_dir=None):
     if results_dir is None:
         results_dir = preparation_dir / "results"
