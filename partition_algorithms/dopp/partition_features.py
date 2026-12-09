@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 
 from partition_algorithms.artifacts import bipartition_sha256, method_seed
+from partition_algorithms.dopp.sink_capacitance import SeedPinData, SinkConnection, load_seed_pin_data
 
 
 _NETS_HEADER = re.compile(r"\s*NETS\s+(\d+)\s*;\s*")
@@ -85,11 +86,17 @@ def _read_tier_areas(path: Path) -> dict[str, tuple[float, float]]:
     return tier_areas
 
 
+def _is_cut(edge: tuple[str, ...], assignments: Mapping[str, int]) -> bool:
+    tier = assignments[edge[0]]
+    return any(assignments[vertex] != tier for vertex in edge[1:])
+
+
 @dataclass(frozen=True)
 class PartitionFeatures:
     vertices: frozenset[str]
     hyperedges: tuple[tuple[str, ...], ...]
     area_manifest: Path | None = None
+    seed: Path | None = None
 
     @classmethod
     def from_experiment(cls, experiment_dir: Path) -> PartitionFeatures:
@@ -100,8 +107,9 @@ class PartitionFeatures:
         if not vertices or "" in vertices or len(vertices) != len(names):
             raise ValueError(f"{vertices_path}: expected unique, nonempty vertex names")
 
-        seed_def = method_seed(experiment_dir) / "results/2_2_floorplan_io.def"
-        return cls(vertices, tuple(_read_hyperedges(seed_def, vertices)), experiment_dir / "manifest.tsv")
+        seed = method_seed(experiment_dir).resolve()
+        seed_def = seed / "results/2_2_floorplan_io.def"
+        return cls(vertices, tuple(_read_hyperedges(seed_def, vertices)), experiment_dir / "manifest.tsv", seed)
 
     @cached_property
     def _vertex_order(self) -> tuple[str, ...]:
@@ -112,6 +120,21 @@ class PartitionFeatures:
         if self.area_manifest is None:
             raise ValueError("a TritonPart manifest is required to compute area imbalance")
         return _read_tier_areas(self.area_manifest)
+
+    @cached_property
+    def _pin_data(self) -> SeedPinData:
+        if self.seed is None:
+            raise ValueError("a shared 2D seed is required to compute pin features")
+        return load_seed_pin_data(self.seed, self.vertices)
+
+    @cached_property
+    def _sink_capacitances(self) -> tuple[tuple[SinkConnection, ...], float]:
+        connections = self._pin_data.sink_connections
+        return connections, math.fsum(capacitance for _, _, capacitance in connections)
+
+    @cached_property
+    def _total_timing_weight(self) -> float:
+        return math.fsum(weight for _, weight in self._pin_data.timed_hyperedges)
 
     def _validate_assignments(self, assignments: Mapping[str, int]) -> None:
         if assignments.keys() != self.vertices:
@@ -125,11 +148,7 @@ class PartitionFeatures:
         if not self.hyperedges:
             return 0.0
 
-        cut_count = 0
-        for edge in self.hyperedges:
-            tier = assignments[edge[0]]
-            if any(assignments[vertex] != tier for vertex in edge[1:]):
-                cut_count += 1
+        cut_count = sum(_is_cut(edge, assignments) for edge in self.hyperedges)
         return cut_count / len(self.hyperedges)
 
     def normalized_area_imbalance(self, assignments: Mapping[str, int]) -> float:
@@ -142,6 +161,66 @@ class PartitionFeatures:
         area_0, area_1 = areas
         return abs(area_0 - area_1) / (area_0 + area_1)
 
-    def extract(self, assignments: Mapping[str, int]) -> tuple[float, float]:
-        """Return normalized cutsize followed by normalized area imbalance."""
-        return self.normalized_cutsize(assignments), self.normalized_area_imbalance(assignments)
+    def cross_tier_sink_capacitance(self, assignments: Mapping[str, int]) -> float:
+        """Return the fraction of modeled sink capacitance driven across tiers."""
+        self._validate_assignments(assignments)
+        connections, total_capacitance = self._sink_capacitances
+        if total_capacitance == 0.0:
+            return 0.0
+        cross_tier_capacitance = math.fsum(
+            capacitance for driver, sink, capacitance in connections if assignments[driver] != assignments[sink]
+        )
+        return cross_tier_capacitance / total_capacitance
+
+    def pin_density_pressure(self, assignments: Mapping[str, int]) -> float:
+        """Measure how much the denser tier exceeds the global signal-pin density."""
+        self._validate_assignments(assignments)
+        tier_pins = [0, 0]
+        tier_areas = [0, 0]
+        for vertex, (pins, area) in self._pin_data.cell_pins_and_areas.items():
+            tier = assignments[vertex]
+            tier_pins[tier] += pins
+            tier_areas[tier] += area
+
+        if min(tier_areas) <= 0:
+            raise ValueError("pin density pressure requires positive cell area on both tiers")
+        total_pins = sum(tier_pins)
+        if total_pins == 0:
+            return 0.0
+
+        global_density = total_pins / sum(tier_areas)
+        highest_density = max(tier_pins[0] / tier_areas[0], tier_pins[1] / tier_areas[1])
+        return highest_density / global_density - 1.0
+
+    def timing_weighted_cutsize(self, assignments: Mapping[str, int]) -> float:
+        """Return the fraction of the seed's setup timing weight on cut nets."""
+        self._validate_assignments(assignments)
+        total_weight = self._total_timing_weight
+        if total_weight == 0.0:
+            return 0.0
+        cut_weight = math.fsum(
+            weight for edge, weight in self._pin_data.timed_hyperedges if _is_cut(edge, assignments)
+        )
+        return cut_weight / total_weight
+
+    def criticality_weighted_path_crossings(self, assignments: Mapping[str, int]) -> float:
+        """Return the criticality-weighted mean of inter-cell tier crossings per path."""
+        self._validate_assignments(assignments)
+        paths = self._pin_data.timing_path_weights
+        if paths.total_weight == 0.0:
+            return 0.0
+        weighted_crossings = math.fsum(
+            weight for driver, sink, weight in paths.connection_weights if assignments[driver] != assignments[sink]
+        )
+        return weighted_crossings / paths.total_weight
+
+    def extract(self, assignments: Mapping[str, int]) -> tuple[float, float, float, float, float, float]:
+        """Return the six partition features in DOPP column order."""
+        return (
+            self.normalized_cutsize(assignments),
+            self.normalized_area_imbalance(assignments),
+            self.cross_tier_sink_capacitance(assignments),
+            self.pin_density_pressure(assignments),
+            self.timing_weighted_cutsize(assignments),
+            self.criticality_weighted_path_crossings(assignments),
+        )

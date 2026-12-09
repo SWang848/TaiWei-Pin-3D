@@ -352,6 +352,10 @@ ord-tritonpart-sweep:
 	@$(call _mkstdirs)
 	$(call _or,$(OPENROAD_SCRIPTS_DIR)/tritonpart_sweep.tcl,$(LOG_DIR)/2_tritonpart_sweep.log)
 
+.PHONY: ord-export-dopp-sink-capacitance
+ord-export-dopp-sink-capacitance:
+	$(OPENROAD_CMD) "$(OPENROAD_SCRIPTS_DIR)/export_dopp_sink_capacitance.tcl"
+
 # ----- 3D init -----
 .PHONY: ord-pre-tcl
 ord-pre-tcl:
