@@ -185,7 +185,7 @@ def add_costs(
         return
 
     if len(baseline) != len(ppa_columns):
-        raise ValueError(f"baseline must contain four values: {', '.join(ppa_columns)}")
+        raise ValueError(f"baseline must contain one value per metric ({', '.join(ppa_columns)})")
     if any(not math.isfinite(value) or value == 0 for value in baseline):
         raise ValueError("baseline values must be finite and nonzero")
 
@@ -206,9 +206,9 @@ def main(argv: list[str] | None = None) -> int:
         epilog=(
             "Columns: idx (s0048 -> 48), after_routing_wirelength (um), tns (ns), "
             "wns (ns), power (W), cost (sum of abs(metric)/abs(baseline); lower is better). "
-            "The baseline stays fixed for all candidates; its own cost is 4. "
+            "The baseline's own cost equals the number of metrics used in the cost. "
             "Use --stage placement for placement_hpwl instead of after_routing_wirelength. "
-            "Without --baseline, cost is blank. Missing metrics and their cost are blank, never zero."
+            "Cost is blank if the baseline or any selected metric is missing."
         ),
     )
     parser.add_argument("input_dir", type=Path, help="CC run root, results directory, or sNNNN folder")
@@ -218,10 +218,15 @@ def main(argv: list[str] | None = None) -> int:
         "-o", "--output", type=Path,
         help="Output CSV path (defaults to partition_ppa.csv or partition_placement.csv under INPUT_DIR)",
     )
-    parser.add_argument(
+    baseline_options = parser.add_mutually_exclusive_group()
+    baseline_options.add_argument(
         "--baseline", type=float, nargs=4,
         metavar=("WIRELENGTH", "TNS", "WNS", "POWER"),
         help="Fixed reference PPA values in um, ns, ns, W; all must be finite and nonzero",
+    )
+    baseline_options.add_argument(
+        "--baseline-metric", action="append", metavar="METRIC=VALUE",
+        help="Reference for one metric by CSV column name. Repeat for each metric to include in cost.",
     )
     args = parser.parse_args(argv)
     input_dir = args.input_dir.expanduser().resolve()
@@ -229,6 +234,23 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(f"input directory does not exist: {input_dir}")
     placement_only = args.stage == "placement"
     ppa_columns = tuple(PLACEMENT_METRIC_KEYS) if placement_only else PPA_COLUMNS
+    baseline = args.baseline
+    cost_columns = ppa_columns
+    if args.baseline_metric:
+        references: dict[str, float] = {}
+        for entry in args.baseline_metric:
+            column, separator, value = entry.partition("=")
+            if not separator or column not in ppa_columns:
+                parser.error(f"--baseline-metric expects METRIC=VALUE using {', '.join(ppa_columns)}")
+            if column in references:
+                parser.error(f"duplicate --baseline-metric for {column}")
+            reference = scalar(value)
+            if reference is None or reference == 0:
+                parser.error(f"--baseline-metric for {column} needs a finite, nonzero value")
+            references[column] = reference
+        baseline = list(references.values())
+        cost_columns = tuple(references)
+
     default_name = "partition_placement.csv" if placement_only else "partition_ppa.csv"
     output = args.output.expanduser() if args.output else input_dir / default_name
     if output.suffix.lower() != ".csv":
@@ -236,7 +258,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         partitions = discover_partitions(input_dir)
         rows = [collect_partition(partition, stage=args.stage) for partition in partitions]
-        add_costs(rows, args.baseline, ppa_columns=ppa_columns)
+        add_costs(rows, baseline, ppa_columns=cost_columns)
         output.parent.mkdir(parents=True, exist_ok=True)
         with output.open("w", encoding="utf-8", newline="") as handle:
             writer = csv.DictWriter(handle, fieldnames=("idx", *ppa_columns, "cost"))

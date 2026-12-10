@@ -95,6 +95,25 @@ class SummarizePartitionsTests(unittest.TestCase):
                 "power": "0.12", "cost": "",
             }])
 
+    def test_placement_cost_uses_only_named_reference_metrics(self):
+        self.write("s0000", "openroad_eval.json", json.dumps({
+            "detailedplace__route__wirelength__hpwl": {"value": 150},
+            "detailedplace__timing__setup__tns": {"value": -2.5},
+        }))
+        self.write("s0001", "openroad_eval.json", json.dumps({
+            "detailedplace__route__wirelength__hpwl": {"value": 125},
+        }))
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            result = summary.main([
+                str(self.run), "--stage", "placement",
+                "--baseline-metric", "tns=-10", "--baseline-metric", "placement_hpwl=100",
+            ])
+        self.assertEqual(result, 0)
+        with (self.run / "partition_placement.csv").open(newline="") as handle:
+            rows = list(csv.DictReader(handle))
+        self.assertEqual([row["cost"] for row in rows], ["1.75", ""])
+        self.assertEqual([row["power"] for row in rows], ["", ""])
+
     def test_finish_and_per_net_reports_supply_missing_metrics(self):
         self.write("s0048", "reports/variant/6_finish.rpt",
                    "tns max -6.5\nwns max -0.55\n"

@@ -117,13 +117,14 @@ def silvey_titterington_torsney_d_optimal(
     )
 
 
-def select_solution_indices(
-    solutions: Sequence[PartitionSolution], budget: int, *, feature_extractor: PartitionFeatures | None = None
-) -> list[int]:
-    """Return solution indices by descending D-optimal weight."""
-    if not 1 <= budget <= len(solutions):
-        raise ValueError(f"budget must be between 1 and {len(solutions)}, got {budget}")
+def extract_feature_matrix(
+    solutions: Sequence[PartitionSolution], *, feature_extractor: PartitionFeatures | None = None
+) -> ndarray:
+    """Return the partition features in the supplied solution order."""
+    import numpy as np
 
+    if not solutions:
+        raise ValueError("at least one solution is required to extract partition features")
     if feature_extractor is None:
         feature_extractor = PartitionFeatures.from_experiment(solutions[0].path.parents[2])
     feature_rows = []
@@ -136,23 +137,43 @@ def select_solution_indices(
     if len(feature_widths) != 1:
         raise ValueError("every solution must have the same number of features")
 
-    import numpy as np
-
     features = np.asarray(feature_rows, dtype=np.float64)
     if features.ndim != 2 or not np.isfinite(features).all():
         raise ValueError("each feature vector must contain only finite numbers")
+    return features
 
+
+def select_solution_indices(
+    solutions: Sequence[PartitionSolution],
+    budget: int | None = None,
+    *,
+    threshold: float | None = None,
+    feature_extractor: PartitionFeatures | None = None,
+) -> list[int]:
+    """Return solution indices by descending D-optimal weight."""
+    import numpy as np
+
+    if (budget is None) == (threshold is None):
+        raise ValueError("provide exactly one of budget and threshold")
+    if budget is not None and not 1 <= budget <= len(solutions):
+        raise ValueError(f"budget must be between 1 and {len(solutions)}, got {budget}")
+    if threshold is not None and not 0 <= threshold <= 1:
+        raise ValueError(f"threshold must be between 0 and 1, got {threshold}")
+
+    features = extract_feature_matrix(solutions, feature_extractor=feature_extractor)
     # Rescale columns before removing dependencies so the rank check is unit-independent.
     column_scale = np.max(np.abs(features), axis=0)
     column_scale[column_scale == 0] = 1
     features = qr_rank_cleanup(features / column_scale)
     if features.shape[1] == 0:
-        return [solution.index for solution in solutions[:budget]]
+        weights = np.full(len(solutions), 1.0 / len(solutions))
+    else:
+        basis, _ = np.linalg.qr(features)
+        design = basis * np.sqrt(len(solutions))
+        weights = silvey_titterington_torsney_d_optimal(design, tol=1e-2, max_iter=10_000)
 
-    basis, _ = np.linalg.qr(features)
-    design = basis * np.sqrt(len(solutions))
-    weights = silvey_titterington_torsney_d_optimal(design, tol=1e-2, max_iter=10_000)
-    selected_rows = np.argsort(-weights, kind="stable")[:budget]
+    ranked_rows = np.argsort(-weights, kind="stable")
+    selected_rows = ranked_rows[:budget] if threshold is None else ranked_rows[weights[ranked_rows] >= threshold]
     return [solutions[row].index for row in selected_rows]
 
 
@@ -160,12 +181,15 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("experiment_dir", type=Path,
                         help="TritonPart method directory or its solutions/ directory")
-    parser.add_argument("--budget", type=int, required=True, help="Number of solutions to select")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--budget", type=int, help="Number of solutions to select")
+    mode.add_argument("--threshold", type=float,
+                      help="Select solutions with a D-optimal weight at or above this cutoff (0 to 1)")
     args = parser.parse_args()
 
     try:
         solutions = load_solutions(args.experiment_dir)
-        indices = select_solution_indices(solutions, args.budget)
+        indices = select_solution_indices(solutions, args.budget, threshold=args.threshold)
     except (OSError, ValueError, RuntimeError) as error:
         parser.error(str(error))
 

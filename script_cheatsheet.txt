@@ -31,3 +31,14 @@ python3 plot_ppa_evaluations.py \
   --random  3.21 3.633584724672 3.21 173 \
   --random  3.21 3.21 3.21 217 \
   --output ppa_evaluations.png
+
+# DOPP, coreset selection
+python partition_algorithms/dopp/select_partitions.py \
+  partition_experiments/nangate45_3D/bp_be/triton \
+  --budget 10 > selected_indices.json
+
+# DOPP, prediction
+python partition_algorithms/dopp/regression.py \
+  partition_experiments/nangate45_3D/bp_be/triton \
+  cc_results/bp_be_triton/partition_placement.csv \
+  --selected-indices selected_indices.json
